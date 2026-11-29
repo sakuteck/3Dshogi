@@ -37,6 +37,7 @@ import {
   createWashitsuEnvironment,
   squareToWorld,
 } from './models';
+import { OpponentRig, createKimonoOpponent } from './opponent';
 import {
   QualityMode,
   ShogiTextureBundle,
@@ -128,6 +129,13 @@ export class ShogiSceneController {
   private keyLight!: THREE.DirectionalLight;
   private softboxGroup: THREE.Group;
   private dustParticles: THREE.Points | null = null;
+  private opponent: OpponentRig | null = null;
+  private opponentSide: Side = 'gote';
+  private opponentThinking = false;
+  private activeHandPieceId: string | null = null;
+  private handFollowThroughTimer = 0;
+  private handTargetPos = new THREE.Vector3();
+  private lastCarriedPos = new THREE.Vector3();
 
   private idleEffects: IdleEffectHandle[] = [];
   private idleMode: 'auto' | 'both' | 'sakura' | 'incense' | 'off' = 'auto';
@@ -201,7 +209,7 @@ export class ShogiSceneController {
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.065;
     this.controls.minDistance = 2.4;
-    this.controls.maxDistance = 12.5;
+    this.controls.maxDistance = 16.5;
     this.controls.minPolarAngle = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.46;
     this.controls.enablePan = true;
@@ -227,6 +235,10 @@ export class ShogiSceneController {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createShogiTextureBundle(maxAniso, this.quality);
     this.buildStaticStage();
+
+    this.opponent = createKimonoOpponent(maxAniso);
+    this.positionOpponent();
+    this.scene.add(this.opponent.group);
 
     this.checkRing = this.createSquareRingMesh(0xd93829, 0.88);
     this.checkRing.visible = false;
@@ -266,19 +278,19 @@ export class ShogiSceneController {
   }
 
   private setupLighting() {
-    const hemi = new THREE.HemisphereLight(0xb2c3d8, 0x3b2818, 0.56);
+    const hemi = new THREE.HemisphereLight(0xfff0d8, 0x452c18, 0.58);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff1da, 1.72);
-    key.position.set(4.8, 9.2, 3.8);
+    const key = new THREE.DirectionalLight(0xfff1da, 1.7);
+    key.position.set(5.8, 10.6, 4.5);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
     key.shadow.camera.near = 1;
-    key.shadow.camera.far = 22;
-    key.shadow.camera.left = -4.8;
-    key.shadow.camera.right = 4.8;
-    key.shadow.camera.top = 4.8;
-    key.shadow.camera.bottom = -4.8;
+    key.shadow.camera.far = 26;
+    key.shadow.camera.left = -6.8;
+    key.shadow.camera.right = 6.8;
+    key.shadow.camera.top = 6.8;
+    key.shadow.camera.bottom = -6.8;
     key.shadow.bias = -0.00035;
     key.shadow.normalBias = 0.018;
     key.shadow.radius = 2.6;
@@ -339,10 +351,14 @@ export class ShogiSceneController {
     }
 
     const pr = this.renderer.getPixelRatio();
+    const maxSamples = this.renderer.capabilities.maxSamples || 0;
     const rt = new THREE.WebGLRenderTarget(
       Math.max(1, Math.floor(width * pr)),
       Math.max(1, Math.floor(height * pr)),
-      { type: THREE.HalfFloatType, samples: 4 },
+      {
+        type: THREE.HalfFloatType,
+        samples: maxSamples >= 4 ? 4 : maxSamples >= 2 ? 2 : 0,
+      },
     );
     const composer = new EffectComposer(this.renderer, rt);
     composer.setPixelRatio(pr);
@@ -452,12 +468,25 @@ export class ShogiSceneController {
     this.applyQualitySettings(false);
   }
 
-  public setOpponentSide(_side: Side) {
-    // Opponent figure omitted to keep focus and viewport scale on the Shogi board
+  private positionOpponent() {
+    if (!this.opponent) return;
+    if (this.opponentSide === 'gote') {
+      this.opponent.group.position.set(0, 0, -4.05);
+      this.opponent.group.rotation.y = 0;
+    } else {
+      this.opponent.group.position.set(0, 0, 4.05);
+      this.opponent.group.rotation.y = Math.PI;
+    }
   }
 
-  public setOpponentThinking(_thinking: boolean) {
-    // Opponent figure omitted to keep focus and viewport scale on the Shogi board
+  public setOpponentSide(side: Side) {
+    if (this.opponentSide === side) return;
+    this.opponentSide = side;
+    this.positionOpponent();
+  }
+
+  public setOpponentThinking(thinking: boolean) {
+    this.opponentThinking = thinking;
   }
 
   private markActivity() {
@@ -512,10 +541,10 @@ export class ShogiSceneController {
       opacity,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
+      polygonOffsetFactor: -4,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.y = BOARD_TOP_Y + 0.006;
+    mesh.position.y = BOARD_TOP_Y + 0.009;
     return mesh;
   }
 
@@ -549,10 +578,10 @@ export class ShogiSceneController {
           opacity: 0.0,
           depthWrite: false,
           polygonOffset: true,
-          polygonOffsetFactor: -2,
+          polygonOffsetFactor: -3,
         });
         const hl = new THREE.Mesh(hlGeo, hlMat);
-        hl.position.set(pos.x, BOARD_TOP_Y + 0.005, pos.z);
+        hl.position.set(pos.x, BOARD_TOP_Y + 0.007, pos.z);
         hl.visible = false;
         this.scene.add(hl);
         this.squareHighlights[r][c] = hl;
@@ -568,7 +597,7 @@ export class ShogiSceneController {
           opacity: 0.22,
           depthWrite: false,
           polygonOffset: true,
-          polygonOffsetFactor: -1,
+          polygonOffsetFactor: -2,
         }),
       );
       m.visible = false;
@@ -663,11 +692,8 @@ export class ShogiSceneController {
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
-      if (this.composer) {
-        this.composer.setSize(w, h);
-      }
-      if (this.bloomPass) {
-        this.bloomPass.resolution.set(w, h);
+      if (this.quality === 'ultra' && !this.isSoftwareGl) {
+        this.configurePostProcessing(w, h);
       }
     };
 
@@ -793,9 +819,18 @@ export class ShogiSceneController {
           vis.animDelay = 0.075;
           vis.animDuration = THREE.MathUtils.clamp(0.24 + dist * 0.032, 0.28, 0.36);
         } else {
-          vis.animDelay = 0;
+          const isOppHandMove =
+            vis.locType === 'board' &&
+            vis.piece.side === this.opponentSide &&
+            posChanged;
+          // Give the seated kimono opponent 0.22s to reach forward and grasp the piece
+          vis.animDelay = isOppHandMove ? 0.22 : 0;
           vis.animDuration =
             THREE.MathUtils.clamp(0.16 + dist * 0.04, 0.18, 0.29) + (promoFlip ? 0.055 : 0);
+          if (isOppHandMove) {
+            this.activeHandPieceId = vis.id;
+            this.handFollowThroughTimer = 0;
+          }
         }
 
         vis.isAnimating = true;
@@ -863,12 +898,12 @@ export class ShogiSceneController {
 
     if (state.lastMove) {
       const toPos = squareToWorld(state.lastMove.to.r, state.lastMove.to.c);
-      this.lastMoveMarkers[0].position.set(toPos.x, BOARD_TOP_Y + 0.004, toPos.z);
+      this.lastMoveMarkers[0].position.set(toPos.x, BOARD_TOP_Y + 0.005, toPos.z);
       this.lastMoveMarkers[0].visible = true;
 
       if (state.lastMove.from) {
         const fromPos = squareToWorld(state.lastMove.from.r, state.lastMove.from.c);
-        this.lastMoveMarkers[1].position.set(fromPos.x, BOARD_TOP_Y + 0.004, fromPos.z);
+        this.lastMoveMarkers[1].position.set(fromPos.x, BOARD_TOP_Y + 0.005, fromPos.z);
         this.lastMoveMarkers[1].visible = true;
       } else {
         this.lastMoveMarkers[1].visible = false;
@@ -882,7 +917,7 @@ export class ShogiSceneController {
       const kingCoord = findKing(state.board, state.turn);
       if (kingCoord) {
         const kp = squareToWorld(kingCoord.r, kingCoord.c);
-        this.checkRing.position.set(kp.x, BOARD_TOP_Y + 0.007, kp.z);
+        this.checkRing.position.set(kp.x, BOARD_TOP_Y + 0.009, kp.z);
         this.checkRing.visible = true;
         if (animateMove && prevState && prevState.ply < state.ply) {
           shogiAudio.playCheckWarning();
@@ -923,7 +958,7 @@ export class ShogiSceneController {
 
     if (selectedCoord) {
       const pos = squareToWorld(selectedCoord.r, selectedCoord.c);
-      this.selectionRing.position.set(pos.x, BOARD_TOP_Y + 0.007, pos.z);
+      this.selectionRing.position.set(pos.x, BOARD_TOP_Y + 0.009, pos.z);
       this.selectionRing.visible = true;
     } else {
       this.selectionRing.visible = false;
@@ -1011,16 +1046,16 @@ export class ShogiSceneController {
         _targetCamLook.set(0, 2.55, -0.22);
         break;
       case 'overhead':
-        _targetCamPos.set(0, 7.45, 0.35);
+        _targetCamPos.set(0, 7.45, 0.25);
         _targetCamLook.set(0, 2.58, 0);
         break;
       case 'cinematic':
-        _targetCamPos.set(3.65, 5.4, 3.85);
-        _targetCamLook.set(0, 2.55, 0.08);
+        _targetCamPos.set(5.2, 6.4, 5.6);
+        _targetCamLook.set(0, 3.2, -0.7);
         break;
       case 'side':
-        _targetCamPos.set(4.95, 4.1, 1.45);
-        _targetCamLook.set(0, 2.55, 0);
+        _targetCamPos.set(6.6, 5.0, 2.2);
+        _targetCamLook.set(0, 3.1, -0.6);
         break;
     }
     this.cameraGoalActive = true;
@@ -1074,6 +1109,78 @@ export class ShogiSceneController {
       if (this.dustParticles) {
         this.dustParticles.rotation.y = this.elapsed * 0.015;
         this.dustParticles.position.y = Math.sin(this.elapsed * 0.45) * 0.08;
+      }
+
+      // Lifelike Kimono opponent breathing, contemplative board gaze, & articulated hand-carry IK
+      if (this.opponent) {
+        const camBehindOpponent =
+          (this.opponentSide === 'gote' && this.camera.position.z < -2.35 && this.camera.position.y < 9.5) ||
+          (this.opponentSide === 'sente' && this.camera.position.z > 2.35 && this.camera.position.y < 9.5);
+        this.opponent.group.visible = !camBehindOpponent;
+
+        const carriedVis = this.activeHandPieceId
+          ? this.pieceVisuals.get(this.activeHandPieceId)
+          : undefined;
+        let handTarget: THREE.Vector3 | null = null;
+        let pinchAmt = 0;
+
+        if (carriedVis && carriedVis.isAnimating) {
+          if (carriedVis.animDelay > 0) {
+            this.handTargetPos.copy(carriedVis.startPos);
+            this.handTargetPos.y += 0.24;
+            pinchAmt = 0.65;
+          } else {
+            this.handTargetPos.copy(carriedVis.group.position);
+            this.handTargetPos.y += 0.16;
+            pinchAmt = 1.0;
+          }
+          this.lastCarriedPos.copy(this.handTargetPos);
+          handTarget = this.handTargetPos;
+        } else if (this.handFollowThroughTimer > 0) {
+          this.handFollowThroughTimer = Math.max(0, this.handFollowThroughTimer - dt);
+          handTarget = this.lastCarriedPos;
+          pinchAmt = 0.28;
+        }
+
+        const breath = Math.sin(this.elapsed * 1.45);
+        const isReaching = handTarget !== null;
+        const targetTorsoPitch = isReaching
+          ? 0.18
+          : (this.opponentThinking ? 0.05 : 0.0) + breath * 0.008;
+        this.opponent.torsoPivot.position.y = 2.38 + breath * 0.014;
+        this.opponent.torsoPivot.rotation.x = THREE.MathUtils.damp(
+          this.opponent.torsoPivot.rotation.x,
+          targetTorsoPitch,
+          isReaching ? 9 : 4,
+          dt,
+        );
+
+        let targetHeadX = this.opponentThinking
+          ? 0.36 + Math.sin(this.elapsed * 0.7) * 0.025
+          : 0.29 + Math.sin(this.elapsed * 0.4) * 0.015;
+        let targetHeadY = this.opponentThinking
+          ? Math.sin(this.elapsed * 0.55) * 0.06
+          : Math.sin(this.elapsed * 0.25) * 0.025;
+        if (isReaching && handTarget) {
+          targetHeadX = 0.42;
+          const xSign = this.opponentSide === 'gote' ? 1 : -1;
+          targetHeadY = THREE.MathUtils.clamp(handTarget.x * 0.12 * xSign, -0.25, 0.25);
+        }
+
+        this.opponent.headPivot.rotation.x = THREE.MathUtils.damp(
+          this.opponent.headPivot.rotation.x,
+          targetHeadX,
+          5,
+          dt,
+        );
+        this.opponent.headPivot.rotation.y = THREE.MathUtils.damp(
+          this.opponent.headPivot.rotation.y,
+          targetHeadY,
+          4.5,
+          dt,
+        );
+
+        this.opponent.setRightHandWorldTarget(handTarget, pinchAmt, dt);
       }
 
       // Dynamic idle atmosphere (falling cherry blossom petals & rising incense smoke)
@@ -1154,6 +1261,12 @@ export class ShogiSceneController {
             vis.flipPivot.rotation.z = vis.targetRotZ;
             vis.flipPivot.rotation.x = vis.targetTiltX;
             if (shadow) shadow.position.y = 0.002;
+            if (this.activeHandPieceId === vis.id) {
+              this.activeHandPieceId = null;
+              this.handFollowThroughTimer = 0.14;
+              this.lastCarriedPos.copy(vis.targetPos);
+              this.lastCarriedPos.y += 0.16;
+            }
             if (vis.snapSoundPending) {
               vis.snapSoundPending = false;
               shogiAudio.playKomaSnap(
@@ -1214,6 +1327,7 @@ export class ShogiSceneController {
     this.composer?.dispose();
     this.textures.dispose();
     this.envRenderTarget.dispose();
+    this.opponent?.dispose();
     for (const eff of this.idleEffects) {
       eff.dispose();
     }

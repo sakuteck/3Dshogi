@@ -94,6 +94,7 @@ export default function App() {
     from: SquareCoord;
     to: SquareCoord;
     pieceType: GameState['board'][number][number];
+    forcedPromote?: boolean;
   } | null>(null);
 
   const [aiThinking, setAiThinking] = useState(false);
@@ -225,17 +226,28 @@ export default function App() {
           selectedCoordRef.current.c,
         );
         const matching = legal.filter((m) => m.to.r === coord.r && m.to.c === coord.c);
-        if (matching.length === 1) {
-          commitMove(matching[0]);
-          return;
-        }
         if (matching.length === 2) {
           // Optional promotion: prompt player
           setPendingPromoMove({
             from: selectedCoordRef.current,
             to: coord,
             pieceType: st.board[selectedCoordRef.current.r][selectedCoordRef.current.c],
+            forcedPromote: false,
           });
+          return;
+        }
+        if (matching.length === 1) {
+          if (matching[0].promote) {
+            // Forced promotion (歩・香の1段目、桂の1〜2段目): still show confirmation with 成らず disabled
+            setPendingPromoMove({
+              from: selectedCoordRef.current,
+              to: coord,
+              pieceType: st.board[selectedCoordRef.current.r][selectedCoordRef.current.c],
+              forcedPromote: true,
+            });
+          } else {
+            commitMove(matching[0]);
+          }
           return;
         }
       }
@@ -1005,11 +1017,22 @@ export default function App() {
 
       {/* Promotion Choice Prompt (成 / 不成) */}
       {pendingPromoMove && pendingPromoMove.pieceType && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/45 p-4">
-          <div className="w-64 rounded-xl border border-[#d4af6c]/35 bg-[#19140f] p-5 text-center shadow-2xl">
+        <div
+          className="fixed inset-0 z-30 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setPendingPromoMove(null)}
+        >
+          <div
+            className="w-72 rounded-xl border border-[#d4af6c]/35 bg-[#19140f] p-5 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <h3 className="font-display text-base font-bold text-[#f7efe4]">
               駒を成りますか？
             </h3>
+            {pendingPromoMove.forcedPromote && (
+              <p className="mt-1 text-[11px] text-[#d4a352]">
+                行き所のない駒のため必ず成ります
+              </p>
+            )}
             <div className="mt-4 grid grid-cols-2 gap-3">
               <button
                 type="button"
@@ -1029,6 +1052,7 @@ export default function App() {
               </button>
               <button
                 type="button"
+                disabled={Boolean(pendingPromoMove.forcedPromote)}
                 onClick={() =>
                   commitMove({
                     from: pendingPromoMove.from,
@@ -1036,14 +1060,23 @@ export default function App() {
                     promote: false,
                   })
                 }
-                className="flex flex-col items-center justify-center rounded-lg border border-[#d4af6c]/20 bg-[#1e1812] py-3 transition-colors hover:bg-[#2a2118]"
+                className="flex flex-col items-center justify-center rounded-lg border border-[#d4af6c]/20 bg-[#1e1812] py-3 transition-colors hover:bg-[#2a2118] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-[#1e1812]"
               >
                 <span className="font-display text-2xl font-bold text-[#f3e6d3]">
                   {PIECE_SHORT_KANJI[pendingPromoMove.pieceType.type].normal}
                 </span>
-                <span className="mt-1 text-xs font-medium text-[#cfc2b0]">成らず</span>
+                <span className="mt-1 text-xs font-medium text-[#cfc2b0]">
+                  {pendingPromoMove.forcedPromote ? '不可' : '成らず'}
+                </span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setPendingPromoMove(null)}
+              className="mt-3 text-[11px] text-[#a89a88] hover:text-[#f5efe6]"
+            >
+              キャンセル
+            </button>
           </div>
         </div>
       )}

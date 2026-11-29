@@ -242,13 +242,13 @@ export function createShogiTextureBundle(
   const vig = ctxTop.createRadialGradient(
     topSize / 2,
     topSize / 2,
-    topSize * 0.22,
+    topSize * 0.28,
     topSize / 2,
     topSize / 2,
-    topSize * 0.72,
+    topSize * 0.74,
   );
-  vig.addColorStop(0, 'rgba(155, 102, 40, 0.04)');
-  vig.addColorStop(1, 'rgba(65, 36, 10, 0.22)');
+  vig.addColorStop(0, 'rgba(180, 130, 62, 0.02)');
+  vig.addColorStop(1, 'rgba(92, 54, 18, 0.08)');
   ctxTop.fillStyle = vig;
   ctxTop.fillRect(0, 0, topSize, topSize);
 

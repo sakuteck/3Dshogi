@@ -51,16 +51,14 @@ export function createShogiBanGroup(textures: ShogiTextureBundle): THREE.Group {
     envMapIntensity: 0.36,
   });
 
-  const kayaTopMat = new THREE.MeshPhysicalMaterial({
+  const kayaTopMat = new THREE.MeshStandardMaterial({
     map: textures.boardTopAlbedo,
     bumpMap: textures.boardTopBump,
     bumpScale: 0.005,
     roughnessMap: textures.boardTopRoughness,
-    roughness: 1.0,
+    roughness: 0.94,
     metalness: 0.0,
-    clearcoat: 0.04,
-    clearcoatRoughness: 0.68,
-    envMapIntensity: 0.28,
+    envMapIntensity: 0.16,
   });
 
   const legWoodMat = new THREE.MeshPhysicalMaterial({
@@ -94,7 +92,7 @@ export function createShogiBanGroup(textures: ShogiTextureBundle): THREE.Group {
   slabShape.quadraticCurveTo(-hw, -hd, -hw + bev, -hd);
 
   const slabGeo = new THREE.ExtrudeGeometry(slabShape, {
-    depth: BOARD_SLAB_H - 0.04,
+    depth: BOARD_SLAB_H - 0.045,
     bevelEnabled: true,
     bevelThickness: 0.02,
     bevelSize: 0.02,
@@ -112,7 +110,7 @@ export function createShogiBanGroup(textures: ShogiTextureBundle): THREE.Group {
   const topPlaneGeo = new THREE.PlaneGeometry(BOARD_W, BOARD_D);
   topPlaneGeo.rotateX(-Math.PI / 2);
   const topMesh = new THREE.Mesh(topPlaneGeo, kayaTopMat);
-  topMesh.position.y = BOARD_TOP_Y + 0.002;
+  topMesh.position.y = BOARD_TOP_Y;
   topMesh.receiveShadow = true;
   kayaTopMat.polygonOffset = true;
   kayaTopMat.polygonOffsetFactor = -1;
