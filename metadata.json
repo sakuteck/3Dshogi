@@ -1,0 +1,6 @@
+{
+  "name": "KAYA 3D Shogi",
+  "description": "Ultra-realistic 3D Shogi in a traditional Japanese room with local multi-level AI, real-time code-sharing multiplayer, and kifu post-game analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1240 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {
+  BoardPiece,
+  GameState,
+  HAND_PIECE_ORDER,
+  HandPieceType,
+  ShogiMove,
+  Side,
+  SquareCoord,
+} from '../shogi/types';
+import { findKing } from '../shogi/rules';
+import { shogiAudio } from './audio';
+import {
+  IdleEffectHandle,
+  IdleEffectType,
+  createIdleAtmosphereEffect,
+  createIncenseBurnerProp,
+} from './atmosphere';
+import {
+  BOARD_TOP_Y,
+  CELL_D,
+  CELL_W,
+  KOMADAI_TOP_Y,
+  KOMA_DIMENSIONS,
+  clearKomaCaches,
+  createKomaGroup,
+  createKomadaiGroup,
+  createShogiBanGroup,
+  createSunbeamDustParticles,
+  createWashitsuEnvironment,
+  squareToWorld,
+} from './models';
+import {
+  QualityMode,
+  ShogiTextureBundle,
+  createShogiTextureBundle,
+} from './textures';
+
+export type CameraPreset = 'standard' | 'gote' | 'overhead' | 'cinematic' | 'side';
+
+export interface SceneCallbacks {
+  onSquareClick: (coord: SquareCoord) => void;
+  onHandPieceClick: (side: Side, type: HandPieceType) => void;
+  onWebGLContextLost?: () => void;
+}
+
+interface PieceVisual {
+  id: string;
+  group: THREE.Group;
+  flipPivot: THREE.Group;
+  piece: BoardPiece;
+  startPos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  startRotY: number;
+  targetRotY: number;
+  startRotZ: number;
+  targetRotZ: number;
+  startTiltX: number;
+  targetTiltX: number;
+  animProgress: number;
+  animDuration: number;
+  animDelay: number;
+  moveDist: number;
+  isPromotionFlip: boolean;
+  isAnimating: boolean;
+  snapSoundPending: boolean;
+  komadaiSoundPending: boolean;
+  isSelected: boolean;
+  locType: 'board' | 'hand';
+  boardCoord?: SquareCoord;
+  handSide?: Side;
+  handType?: HandPieceType;
+}
+
+const _v3 = new THREE.Vector3();
+const _targetCamPos = new THREE.Vector3();
+const _targetCamLook = new THREE.Vector3();
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+const HAND_SLOT_OFFSETS: Record<HandPieceType, [number, number]> = {
+  HI: [-0.34, -0.34],
+  KA: [0.02, -0.34],
+  KI: [0.36, -0.34],
+  GI: [-0.34, 0.04],
+  KE: [0.02, 0.04],
+  KY: [0.36, 0.04],
+  FU: [0.0, 0.38],
+};
+
+export class ShogiSceneController {
+  private container: HTMLElement;
+  private callbacks: SceneCallbacks;
+  private isSoftwareGl: boolean;
+  private quality: QualityMode;
+
+  private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private textures: ShogiTextureBundle;
+  private envRenderTarget: THREE.WebGLRenderTarget;
+
+  private environmentGroup: THREE.Group;
+  private keyLight!: THREE.DirectionalLight;
+  private softboxGroup: THREE.Group;
+  private dustParticles: THREE.Points | null = null;
+
+  private idleEffects: IdleEffectHandle[] = [];
+  private idleMode: 'auto' | 'both' | 'sakura' | 'incense' | 'off' = 'auto';
+  private lastActivityAt = 0;
+  private idleIntensity = 0;
+  private koroOrigin = new THREE.Vector3(2.22, 0.43, -2.35);
+
+  private squareHitboxes: THREE.Mesh[][] = [];
+  private squareHighlights: THREE.Mesh[][] = [];
+  private lastMoveMarkers: THREE.Mesh[] = [];
+  private checkRing: THREE.Mesh;
+  private selectionRing: THREE.Mesh;
+  private bestMoveMarkerGroup: THREE.Group;
+  private handHitboxes: THREE.Mesh[] = [];
+
+  private pieceVisuals = new Map<string, PieceVisual>();
+  private raycaster = new THREE.Raycaster();
+  private pointer = new THREE.Vector2();
+  private raycastTargets: THREE.Object3D[] = [];
+
+  private cameraGoalActive = false;
+  private pointerDownPos = { x: 0, y: 0 };
+  private hoveredSquare: SquareCoord | null = null;
+  private currentLegalTargets: SquareCoord[] = [];
+  private lastGameState: GameState | null = null;
+
+  private lastFrameTime = performance.now();
+  private elapsed = 0;
+  private frameId = 0;
+  private disposed = false;
+
+  constructor(
+    container: HTMLElement,
+    callbacks: SceneCallbacks,
+    initialQuality: QualityMode = 'ultra',
+  ) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.quality = initialQuality;
+
+    const width = container.clientWidth || window.innerWidth;
+    const height = container.clientHeight || window.innerHeight;
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    const bgHex = 0x15100c;
+    this.scene.background = new THREE.Color(bgHex);
+    this.scene.fog = new THREE.FogExp2(bgHex, 0.032);
+
+    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 70);
+    this.camera.position.set(0, 7.25, 3.1);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.target.set(0, 2.55, 0.22);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.065;
+    this.controls.minDistance = 2.4;
+    this.controls.maxDistance = 12.5;
+    this.controls.minPolarAngle = 0.08;
+    this.controls.maxPolarAngle = Math.PI * 0.46;
+    this.controls.enablePan = true;
+    this.controls.update();
+
+    this.controls.addEventListener('start', () => {
+      this.cameraGoalActive = false;
+      this.markActivity();
+    });
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRenderTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    pmrem.dispose();
+
+    this.softboxGroup = new THREE.Group();
+    this.scene.add(this.softboxGroup);
+    this.setupLighting();
+
+    this.environmentGroup = new THREE.Group();
+    this.scene.add(this.environmentGroup);
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createShogiTextureBundle(maxAniso, this.quality);
+    this.buildStaticStage();
+
+    this.checkRing = this.createSquareRingMesh(0xd93829, 0.88);
+    this.checkRing.visible = false;
+    this.scene.add(this.checkRing);
+
+    this.selectionRing = this.createSquareRingMesh(0xf0b85b, 0.92);
+    this.selectionRing.visible = false;
+    this.scene.add(this.selectionRing);
+
+    this.bestMoveMarkerGroup = new THREE.Group();
+    this.bestMoveMarkerGroup.visible = false;
+    this.scene.add(this.bestMoveMarkerGroup);
+
+    this.buildBoardInteractionGrid();
+    this.buildHandHitboxes();
+    this.applyQualitySettings(true);
+
+    // Ensure heavy Noto Serif JP / Shippori Mincho web fonts render into piece textures once loaded
+    if (typeof document !== 'undefined' && document.fonts) {
+      Promise.all([
+        document.fonts.load('900 120px "Noto Serif JP"').catch(() => null),
+        document.fonts.load('800 120px "Shippori Mincho"').catch(() => null),
+        document.fonts.ready,
+      ]).then(() => {
+        if (!this.disposed) {
+          this.rebuildTexturesAndPieces();
+        }
+      });
+    }
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.startLoop();
+  }
+
+  private setupLighting() {
+    const hemi = new THREE.HemisphereLight(0xb2c3d8, 0x3b2818, 0.56);
+    this.scene.add(hemi);
+
+    const key = new THREE.DirectionalLight(0xfff1da, 1.72);
+    key.position.set(4.8, 9.2, 3.8);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.near = 1;
+    key.shadow.camera.far = 22;
+    key.shadow.camera.left = -4.8;
+    key.shadow.camera.right = 4.8;
+    key.shadow.camera.top = 4.8;
+    key.shadow.camera.bottom = -4.8;
+    key.shadow.bias = -0.00035;
+    key.shadow.normalBias = 0.018;
+    key.shadow.radius = 2.6;
+    this.keyLight = key;
+    this.scene.add(key);
+
+    const rim = new THREE.DirectionalLight(0xffcf91, 0.62);
+    rim.position.set(-2.5, 5.2, -6.5);
+    this.scene.add(rim);
+
+    if (!this.isSoftwareGl) {
+      RectAreaLightUniformsLib.init();
+      // Angled warm fill softbox positioned off-axis to sculpt piece chamfers without glaring the board
+      const topSoftbox = new THREE.RectAreaLight(0xfff1d6, 0.42, 4.6, 4.6);
+      topSoftbox.position.set(-2.4, 7.6, -1.4);
+      topSoftbox.lookAt(0, BOARD_TOP_Y, 0);
+      this.softboxGroup.add(topSoftbox);
+
+      const shojiBounce = new THREE.RectAreaLight(0xffd79e, 0.52, 6.2, 3.2);
+      shojiBounce.position.set(0, 4.2, -5.8);
+      shojiBounce.lookAt(0, BOARD_TOP_Y, 0);
+      this.softboxGroup.add(shojiBounce);
+    }
+  }
+
+  private buildStaticStage() {
+    while (this.environmentGroup.children.length > 0) {
+      const child = this.environmentGroup.children[0];
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+          else m.material?.dispose();
+        }
+      });
+      this.environmentGroup.remove(child);
+    }
+
+    this.environmentGroup.add(createWashitsuEnvironment(this.textures));
+    this.environmentGroup.add(createShogiBanGroup(this.textures));
+    this.environmentGroup.add(createKomadaiGroup('sente', this.textures));
+    this.environmentGroup.add(createKomadaiGroup('gote', this.textures));
+    this.environmentGroup.add(
+      createIncenseBurnerProp(new THREE.Vector3(this.koroOrigin.x, 0, this.koroOrigin.z)),
+    );
+  }
+
+  private configurePostProcessing(width: number, height: number) {
+    if (this.composer) {
+      this.composer.dispose();
+      this.composer = null;
+      this.bloomPass = null;
+    }
+
+    if (this.quality !== 'ultra' || this.isSoftwareGl) {
+      return;
+    }
+
+    const pr = this.renderer.getPixelRatio();
+    const rt = new THREE.WebGLRenderTarget(
+      Math.max(1, Math.floor(width * pr)),
+      Math.max(1, Math.floor(height * pr)),
+      { type: THREE.HalfFloatType, samples: 4 },
+    );
+    const composer = new EffectComposer(this.renderer, rt);
+    composer.setPixelRatio(pr);
+    composer.setSize(width, height);
+
+    composer.addPass(new RenderPass(this.scene, this.camera));
+
+    const bloom = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.055, // ultra-subtle warm bloom only on intense metallic/shoji highlights
+      0.36,
+      1.18,
+    );
+    composer.addPass(bloom);
+    composer.addPass(new OutputPass());
+
+    this.composer = composer;
+    this.bloomPass = bloom;
+  }
+
+  private applyQualitySettings(initial = false) {
+    const isUltra = this.quality === 'ultra';
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+
+    // 1. Pixel ratio
+    const dpr = window.devicePixelRatio || 1;
+    const targetPR = this.isSoftwareGl
+      ? 1
+      : isUltra
+      ? Math.min(dpr, 2.25)
+      : Math.min(dpr, 1.5);
+    this.renderer.setPixelRatio(targetPR);
+    this.renderer.setSize(width, height);
+
+    // 2. Shadow map resolution
+    if (!this.isSoftwareGl && this.keyLight.shadow.mapSize.width !== (isUltra ? 4096 : 1024)) {
+      const sz = isUltra ? 4096 : 1024;
+      this.keyLight.shadow.mapSize.set(sz, sz);
+      this.keyLight.shadow.radius = isUltra ? 2.8 : 1.5;
+      if (this.keyLight.shadow.map) {
+        this.keyLight.shadow.map.dispose();
+        this.keyLight.shadow.map = null;
+      }
+    }
+
+    // 3. Softbox Area Lights
+    this.softboxGroup.visible = isUltra && !this.isSoftwareGl;
+
+    // 4. Sunbeam Dust Particles in Ultra mode
+    if (isUltra && !this.dustParticles) {
+      this.dustParticles = createSunbeamDustParticles();
+      this.scene.add(this.dustParticles);
+    } else if (!isUltra && this.dustParticles) {
+      this.scene.remove(this.dustParticles);
+      this.dustParticles.geometry.dispose();
+      (this.dustParticles.material as THREE.Material).dispose();
+      this.dustParticles = null;
+    }
+
+    // 5. Post-processing composer
+    this.configurePostProcessing(width, height);
+
+    if (!initial && !this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+  }
+
+  private rebuildTexturesAndPieces() {
+    const prevTextures = this.textures;
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.textures = createShogiTextureBundle(maxAniso, this.quality);
+
+    clearKomaCaches();
+    this.buildStaticStage();
+
+    // Rebuild all piece meshes preserving exact transform state
+    for (const vis of this.pieceVisuals.values()) {
+      const oldGroup = vis.group;
+      const pos = oldGroup.position.clone();
+      const rotY = oldGroup.rotation.y;
+      const rotZ = vis.flipPivot.rotation.z;
+      const tiltX = vis.flipPivot.rotation.x;
+
+      this.scene.remove(oldGroup);
+
+      const newGroup = createKomaGroup(vis.piece, this.textures);
+      const newFlip = newGroup.getObjectByName('flipPivot') as THREE.Group;
+      newGroup.position.copy(pos);
+      newGroup.rotation.y = rotY;
+      newFlip.rotation.z = rotZ;
+      newFlip.rotation.x = tiltX;
+
+      this.scene.add(newGroup);
+      vis.group = newGroup;
+      vis.flipPivot = newFlip;
+    }
+
+    prevTextures.dispose();
+  }
+
+  /** Live-switches between Standard Mode and Ultra High Quality Mode */
+  public setQualityMode(nextQuality: QualityMode) {
+    if (this.quality === nextQuality) return;
+    this.quality = nextQuality;
+    this.rebuildTexturesAndPieces();
+    this.applyQualitySettings(false);
+  }
+
+  public setOpponentSide(_side: Side) {
+    // Opponent figure omitted to keep focus and viewport scale on the Shogi board
+  }
+
+  public setOpponentThinking(_thinking: boolean) {
+    // Opponent figure omitted to keep focus and viewport scale on the Shogi board
+  }
+
+  private markActivity() {
+    this.lastActivityAt = this.elapsed;
+  }
+
+  /** Dynamically attaches falling sakura petals or rising incense smoke into the Three.js scene */
+  public addIdleAtmosphereEffect(type: IdleEffectType): IdleEffectHandle {
+    const existing = this.idleEffects.find((e) => e.type === type);
+    if (existing) return existing;
+    const handle = createIdleAtmosphereEffect(this.scene, type, this.koroOrigin);
+    this.idleEffects.push(handle);
+    return handle;
+  }
+
+  public setIdleAtmosphereMode(mode: 'auto' | 'both' | 'sakura' | 'incense' | 'off') {
+    this.idleMode = mode;
+    if (mode === 'both') {
+      this.addIdleAtmosphereEffect('incense');
+      this.addIdleAtmosphereEffect('sakura');
+    } else if (mode === 'sakura') {
+      this.addIdleAtmosphereEffect('sakura');
+    } else if (mode === 'incense') {
+      this.addIdleAtmosphereEffect('incense');
+    }
+  }
+
+  private createSquareRingMesh(colorHex: number, opacity: number): THREE.Mesh {
+    const hw = CELL_W * 0.45;
+    const hd = CELL_D * 0.45;
+    const t = 0.022;
+    const shape = new THREE.Shape();
+    shape.moveTo(-hw, -hd);
+    shape.lineTo(hw, -hd);
+    shape.lineTo(hw, hd);
+    shape.lineTo(-hw, hd);
+    shape.closePath();
+
+    const hole = new THREE.Path();
+    hole.moveTo(-hw + t, -hd + t);
+    hole.lineTo(hw - t, -hd + t);
+    hole.lineTo(hw - t, hd - t);
+    hole.lineTo(-hw + t, hd - t);
+    hole.closePath();
+    shape.holes.push(hole);
+
+    const geo = new THREE.ShapeGeometry(shape);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.y = BOARD_TOP_Y + 0.006;
+    return mesh;
+  }
+
+  private buildBoardInteractionGrid() {
+    const hitGeo = new THREE.BoxGeometry(CELL_W * 0.96, 0.14, CELL_D * 0.96);
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    const hlGeo = new THREE.PlaneGeometry(CELL_W * 0.88, CELL_D * 0.88);
+    hlGeo.rotateX(-Math.PI / 2);
+
+    const lmGeo = new THREE.PlaneGeometry(CELL_W * 0.94, CELL_D * 0.94);
+    lmGeo.rotateX(-Math.PI / 2);
+
+    for (let r = 0; r < 9; r++) {
+      this.squareHitboxes[r] = [];
+      this.squareHighlights[r] = [];
+      for (let c = 0; c < 9; c++) {
+        const pos = squareToWorld(r, c);
+
+        const hit = new THREE.Mesh(hitGeo, hitMat);
+        hit.position.set(pos.x, BOARD_TOP_Y + 0.05, pos.z);
+        hit.userData = { kind: 'square', r, c };
+        hit.layers.enable(1);
+        this.scene.add(hit);
+        this.squareHitboxes[r][c] = hit;
+        this.raycastTargets.push(hit);
+
+        const hlMat = new THREE.MeshBasicMaterial({
+          color: 0xe8b95b,
+          transparent: true,
+          opacity: 0.0,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+        });
+        const hl = new THREE.Mesh(hlGeo, hlMat);
+        hl.position.set(pos.x, BOARD_TOP_Y + 0.005, pos.z);
+        hl.visible = false;
+        this.scene.add(hl);
+        this.squareHighlights[r][c] = hl;
+      }
+    }
+
+    for (let i = 0; i < 2; i++) {
+      const m = new THREE.Mesh(
+        lmGeo,
+        new THREE.MeshBasicMaterial({
+          color: 0xd9963b,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        }),
+      );
+      m.visible = false;
+      this.scene.add(m);
+      this.lastMoveMarkers.push(m);
+    }
+  }
+
+  private buildHandHitboxes() {
+    const hitGeo = new THREE.BoxGeometry(0.32, 0.25, 0.34);
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    for (const side of ['sente', 'gote'] as const) {
+      const baseX = side === 'sente' ? 2.48 : -2.48;
+      const baseZ = side === 'sente' ? 1.15 : -1.15;
+      const sign = side === 'sente' ? 1 : -1;
+
+      for (const type of HAND_PIECE_ORDER) {
+        const [ox, oz] = HAND_SLOT_OFFSETS[type];
+        const hit = new THREE.Mesh(hitGeo, hitMat);
+        hit.position.set(baseX + ox * sign, KOMADAI_TOP_Y + 0.08, baseZ + oz * sign);
+        hit.userData = { kind: 'hand', side, type };
+        hit.layers.enable(1);
+        this.scene.add(hit);
+        this.handHitboxes.push(hit);
+        this.raycastTargets.push(hit);
+      }
+    }
+  }
+
+  private bindEvents() {
+    const dom = this.renderer.domElement;
+
+    const onPointerDown = (e: PointerEvent) => {
+      this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      this.markActivity();
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      const dx = e.clientX - this.pointerDownPos.x;
+      const dy = e.clientY - this.pointerDownPos.y;
+      if (dx * dx + dy * dy > 36) return;
+
+      const rect = dom.getBoundingClientRect();
+      this.pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      this.raycaster.layers.set(1);
+      const hits = this.raycaster.intersectObjects(this.raycastTargets, false);
+      if (hits.length > 0) {
+        const data = hits[0].object.userData;
+        if (data.kind === 'square') {
+          this.callbacks.onSquareClick({ r: data.r, c: data.c });
+        } else if (data.kind === 'hand') {
+          this.callbacks.onHandPieceClick(data.side, data.type);
+        }
+      }
+    };
+
+    let lastMoveCheck = 0;
+    const onPointerMove = (e: PointerEvent) => {
+      const now = performance.now();
+      if (now - lastMoveCheck < 45) return;
+      lastMoveCheck = now;
+
+      const rect = dom.getBoundingClientRect();
+      this.pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+      this.raycaster.setFromCamera(this.pointer, this.camera);
+      this.raycaster.layers.set(1);
+      const hits = this.raycaster.intersectObjects(this.raycastTargets, false);
+
+      if (hits.length > 0) {
+        const data = hits[0].object.userData;
+        dom.style.cursor = 'pointer';
+        if (data.kind === 'square') {
+          this.hoveredSquare = { r: data.r, c: data.c };
+          return;
+        }
+      } else {
+        dom.style.cursor = 'grab';
+      }
+      this.hoveredSquare = null;
+    };
+
+    const onResize = () => {
+      if (this.disposed) return;
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = this.container.clientHeight || window.innerHeight;
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+      if (this.composer) {
+        this.composer.setSize(w, h);
+      }
+      if (this.bloomPass) {
+        this.bloomPass.resolution.set(w, h);
+      }
+    };
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.callbacks.onWebGLContextLost?.();
+    };
+
+    dom.addEventListener('pointerdown', onPointerDown);
+    dom.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('pointermove', onPointerMove);
+    dom.addEventListener('webglcontextlost', onContextLost);
+    window.addEventListener('resize', onResize);
+
+    this.cleanupListeners = () => {
+      dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('pointermove', onPointerMove);
+      dom.removeEventListener('webglcontextlost', onContextLost);
+      window.removeEventListener('resize', onResize);
+    };
+  }
+
+  private cleanupListeners: () => void = () => {};
+
+  public syncGameState(state: GameState, animateMove = true) {
+    const prevState = this.lastGameState;
+    this.lastGameState = state;
+    if (animateMove) this.markActivity();
+
+    const seenIds = new Set<string>();
+    let anyMoved = false;
+
+    const getOrCreateVisual = (piece: BoardPiece): PieceVisual => {
+      let vis = this.pieceVisuals.get(piece.id);
+      if (!vis) {
+        const group = createKomaGroup(piece, this.textures);
+        const flipPivot = group.getObjectByName('flipPivot') as THREE.Group;
+        this.scene.add(group);
+        vis = {
+          id: piece.id,
+          group,
+          flipPivot,
+          piece: { ...piece },
+          startPos: new THREE.Vector3(),
+          targetPos: new THREE.Vector3(),
+          startRotY: piece.side === 'sente' ? 0 : Math.PI,
+          targetRotY: piece.side === 'sente' ? 0 : Math.PI,
+          startRotZ: piece.promoted ? Math.PI : 0,
+          targetRotZ: piece.promoted ? Math.PI : 0,
+          startTiltX: 0,
+          targetTiltX: 0,
+          animProgress: 1,
+          animDuration: 0.22,
+          animDelay: 0,
+          moveDist: 0,
+          isPromotionFlip: false,
+          isAnimating: false,
+          snapSoundPending: false,
+          komadaiSoundPending: false,
+          isSelected: false,
+          locType: 'board',
+        };
+        this.pieceVisuals.set(piece.id, vis);
+      }
+      return vis;
+    };
+
+    const moveVisualTo = (
+      vis: PieceVisual,
+      dest: THREE.Vector3,
+      side: Side,
+      promoted: boolean,
+      type: BoardPiece['type'],
+      isNewlyAppeared: boolean,
+    ) => {
+      const rotY = side === 'sente' ? 0 : Math.PI;
+      const rotZ = promoted ? Math.PI : 0;
+      const dim = KOMA_DIMENSIONS[type];
+      const tiltX = promoted ? -Math.atan2(dim.baseT - dim.tipT, dim.l) : 0;
+      const adjustedDest = dest.clone();
+      if (promoted) {
+        adjustedDest.y += ((dim.baseT + dim.tipT) * 0.5) * Math.cos(tiltX) + 0.001;
+      }
+
+      const posChanged = vis.targetPos.distanceToSquared(adjustedDest) > 0.0001;
+      const rotChanged =
+        Math.abs(vis.targetRotY - rotY) > 0.01 || Math.abs(vis.targetRotZ - rotZ) > 0.01;
+
+      if (isNewlyAppeared || !animateMove) {
+        vis.group.position.copy(adjustedDest);
+        vis.group.rotation.y = rotY;
+        vis.flipPivot.rotation.z = rotZ;
+        vis.flipPivot.rotation.x = tiltX;
+        vis.startPos.copy(adjustedDest);
+        vis.targetPos.copy(adjustedDest);
+        vis.startRotY = vis.targetRotY = rotY;
+        vis.startRotZ = vis.targetRotZ = rotZ;
+        vis.startTiltX = vis.targetTiltX = tiltX;
+        vis.animProgress = 1;
+        vis.animDelay = 0;
+        vis.moveDist = 0;
+        vis.isPromotionFlip = false;
+        vis.isAnimating = false;
+      } else if (posChanged || rotChanged) {
+        const dist = vis.group.position.distanceTo(adjustedDest);
+        const promoFlip = Math.abs(vis.targetRotZ - rotZ) > 0.1;
+
+        vis.startPos.copy(vis.group.position);
+        vis.targetPos.copy(adjustedDest);
+        vis.startRotY = vis.group.rotation.y;
+        vis.targetRotY = rotY;
+        vis.startRotZ = vis.flipPivot.rotation.z;
+        vis.targetRotZ = rotZ;
+        vis.startTiltX = vis.flipPivot.rotation.x;
+        vis.targetTiltX = tiltX;
+        vis.animProgress = 0;
+        vis.moveDist = dist;
+        vis.isPromotionFlip = promoFlip;
+
+        if (vis.locType === 'hand' && posChanged) {
+          // Captured piece glides onto the Komadai cleanly right after the strike
+          vis.animDelay = 0.075;
+          vis.animDuration = THREE.MathUtils.clamp(0.24 + dist * 0.032, 0.28, 0.36);
+        } else {
+          vis.animDelay = 0;
+          vis.animDuration =
+            THREE.MathUtils.clamp(0.16 + dist * 0.04, 0.18, 0.29) + (promoFlip ? 0.055 : 0);
+        }
+
+        vis.isAnimating = true;
+        vis.snapSoundPending = vis.locType === 'board' || !posChanged;
+        vis.komadaiSoundPending = vis.locType === 'hand' && posChanged;
+        anyMoved = true;
+      }
+    };
+
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        const p = state.board[r][c];
+        if (!p) continue;
+        seenIds.add(p.id);
+        const existed = this.pieceVisuals.has(p.id);
+        const vis = getOrCreateVisual(p);
+        vis.piece = { ...p };
+        vis.locType = 'board';
+        vis.boardCoord = { r, c };
+        vis.handSide = undefined;
+        vis.handType = undefined;
+
+        const world = squareToWorld(r, c);
+        moveVisualTo(vis, world, p.side, p.promoted, p.type, !existed);
+      }
+    }
+
+    for (const side of ['sente', 'gote'] as const) {
+      const baseX = side === 'sente' ? 2.48 : -2.48;
+      const baseZ = side === 'sente' ? 1.15 : -1.15;
+      const sign = side === 'sente' ? 1 : -1;
+
+      for (const type of HAND_PIECE_ORDER) {
+        const ids = state.handPieceIds[side][type];
+        const [ox, oz] = HAND_SLOT_OFFSETS[type];
+        ids.forEach((id, idx) => {
+          seenIds.add(id);
+          const pieceObj: BoardPiece = { id, side, type, promoted: false };
+          const existed = this.pieceVisuals.has(id);
+          const vis = getOrCreateVisual(pieceObj);
+          vis.piece = pieceObj;
+          vis.locType = 'hand';
+          vis.boardCoord = undefined;
+          vis.handSide = side;
+          vis.handType = type;
+
+          const stackY = idx * 0.032;
+          const stackX = (idx % 2) * 0.035 * sign;
+          const dest = new THREE.Vector3(
+            baseX + ox * sign + stackX,
+            KOMADAI_TOP_Y + stackY,
+            baseZ + oz * sign,
+          );
+          moveVisualTo(vis, dest, side, false, type, !existed);
+        });
+      }
+    }
+
+    for (const [id, vis] of this.pieceVisuals.entries()) {
+      if (!seenIds.has(id)) {
+        this.scene.remove(vis.group);
+        this.pieceVisuals.delete(id);
+      }
+    }
+
+    if (state.lastMove) {
+      const toPos = squareToWorld(state.lastMove.to.r, state.lastMove.to.c);
+      this.lastMoveMarkers[0].position.set(toPos.x, BOARD_TOP_Y + 0.004, toPos.z);
+      this.lastMoveMarkers[0].visible = true;
+
+      if (state.lastMove.from) {
+        const fromPos = squareToWorld(state.lastMove.from.r, state.lastMove.from.c);
+        this.lastMoveMarkers[1].position.set(fromPos.x, BOARD_TOP_Y + 0.004, fromPos.z);
+        this.lastMoveMarkers[1].visible = true;
+      } else {
+        this.lastMoveMarkers[1].visible = false;
+      }
+    } else {
+      this.lastMoveMarkers[0].visible = false;
+      this.lastMoveMarkers[1].visible = false;
+    }
+
+    if (state.inCheck) {
+      const kingCoord = findKing(state.board, state.turn);
+      if (kingCoord) {
+        const kp = squareToWorld(kingCoord.r, kingCoord.c);
+        this.checkRing.position.set(kp.x, BOARD_TOP_Y + 0.007, kp.z);
+        this.checkRing.visible = true;
+        if (animateMove && prevState && prevState.ply < state.ply) {
+          shogiAudio.playCheckWarning();
+        }
+      } else {
+        this.checkRing.visible = false;
+      }
+    } else {
+      this.checkRing.visible = false;
+    }
+
+    if (animateMove && anyMoved && state.status === 'checkmate' && prevState?.status === 'playing') {
+      shogiAudio.playEndgameChord();
+    }
+  }
+
+  public setSelection(
+    selectedCoord: SquareCoord | null,
+    selectedHand: { side: Side; type: HandPieceType } | null,
+    legalTargets: SquareCoord[],
+  ) {
+    this.currentLegalTargets = legalTargets;
+
+    for (let r = 0; r < 9; r++) {
+      for (let c = 0; c < 9; c++) {
+        this.squareHighlights[r][c].visible = false;
+      }
+    }
+
+    for (const t of legalTargets) {
+      const hl = this.squareHighlights[t.r][t.c];
+      const hasOpp = Boolean(this.lastGameState?.board[t.r][t.c]);
+      const mat = hl.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(hasOpp ? 0xd9583b : 0xdfb259);
+      mat.opacity = hasOpp ? 0.34 : 0.28;
+      hl.visible = true;
+    }
+
+    if (selectedCoord) {
+      const pos = squareToWorld(selectedCoord.r, selectedCoord.c);
+      this.selectionRing.position.set(pos.x, BOARD_TOP_Y + 0.007, pos.z);
+      this.selectionRing.visible = true;
+    } else {
+      this.selectionRing.visible = false;
+    }
+
+    for (const vis of this.pieceVisuals.values()) {
+      if (
+        selectedCoord &&
+        vis.locType === 'board' &&
+        vis.boardCoord?.r === selectedCoord.r &&
+        vis.boardCoord?.c === selectedCoord.c
+      ) {
+        vis.isSelected = true;
+      } else if (
+        selectedHand &&
+        vis.locType === 'hand' &&
+        vis.handSide === selectedHand.side &&
+        vis.handType === selectedHand.type
+      ) {
+        const ids = this.lastGameState?.handPieceIds[selectedHand.side][selectedHand.type] || [];
+        vis.isSelected = ids[ids.length - 1] === vis.id;
+      } else {
+        vis.isSelected = false;
+      }
+    }
+  }
+
+  public setBestMoveHint(move: ShogiMove | null) {
+    while (this.bestMoveMarkerGroup.children.length > 0) {
+      const ch = this.bestMoveMarkerGroup.children[0] as THREE.Mesh;
+      ch.geometry?.dispose();
+      if (Array.isArray(ch.material)) ch.material.forEach((m) => m.dispose());
+      else ch.material?.dispose();
+      this.bestMoveMarkerGroup.remove(ch);
+    }
+
+    if (!move) {
+      this.bestMoveMarkerGroup.visible = false;
+      return;
+    }
+
+    const toPos = squareToWorld(move.to.r, move.to.c);
+    toPos.y = BOARD_TOP_Y + 0.015;
+
+    const ringGeo = new THREE.RingGeometry(0.11, 0.145, 32);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x3ec48f,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.position.copy(toPos);
+    this.bestMoveMarkerGroup.add(ring);
+
+    if (move.from) {
+      const fromPos = squareToWorld(move.from.r, move.from.c);
+      fromPos.y = BOARD_TOP_Y + 0.015;
+      const midPos = fromPos.clone().lerp(toPos, 0.5);
+      midPos.y += 0.34;
+
+      const curve = new THREE.QuadraticBezierCurve3(fromPos, midPos, toPos);
+      const tubeGeo = new THREE.TubeGeometry(curve, 24, 0.014, 8, false);
+      const tubeMat = new THREE.MeshBasicMaterial({
+        color: 0x3ec48f,
+        transparent: true,
+        opacity: 0.85,
+      });
+      this.bestMoveMarkerGroup.add(new THREE.Mesh(tubeGeo, tubeMat));
+    }
+
+    this.bestMoveMarkerGroup.visible = true;
+  }
+
+  public setCameraPreset(preset: CameraPreset) {
+    this.markActivity();
+    switch (preset) {
+      case 'standard':
+        _targetCamPos.set(0, 7.25, 3.1);
+        _targetCamLook.set(0, 2.55, 0.22);
+        break;
+      case 'gote':
+        _targetCamPos.set(0, 7.25, -3.1);
+        _targetCamLook.set(0, 2.55, -0.22);
+        break;
+      case 'overhead':
+        _targetCamPos.set(0, 7.45, 0.35);
+        _targetCamLook.set(0, 2.58, 0);
+        break;
+      case 'cinematic':
+        _targetCamPos.set(3.65, 5.4, 3.85);
+        _targetCamLook.set(0, 2.55, 0.08);
+        break;
+      case 'side':
+        _targetCamPos.set(4.95, 4.1, 1.45);
+        _targetCamLook.set(0, 2.55, 0);
+        break;
+    }
+    this.cameraGoalActive = true;
+  }
+
+  private startLoop() {
+    const afterDraw = (cb: () => void) => {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(cb, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    };
+
+    const tick = () => {
+      if (this.disposed) return;
+      const now = performance.now();
+      const dt = Math.min(Math.max(0, (now - this.lastFrameTime) / 1000), 0.05);
+      this.lastFrameTime = now;
+      this.elapsed += dt;
+
+      if (this.cameraGoalActive) {
+        const alpha = 1 - Math.exp(-5.5 * dt);
+        this.camera.position.lerp(_targetCamPos, alpha);
+        this.controls.target.lerp(_targetCamLook, alpha);
+        if (
+          this.camera.position.distanceToSquared(_targetCamPos) < 0.0005 &&
+          this.controls.target.distanceToSquared(_targetCamLook) < 0.0005
+        ) {
+          this.camera.position.copy(_targetCamPos);
+          this.controls.target.copy(_targetCamLook);
+          this.cameraGoalActive = false;
+        }
+      }
+
+      this.controls.update();
+
+      // Gentle sunbeam dust motes drift in Ultra mode
+      if (this.dustParticles) {
+        this.dustParticles.rotation.y = this.elapsed * 0.015;
+        this.dustParticles.position.y = Math.sin(this.elapsed * 0.45) * 0.08;
+      }
+
+      // Dynamic idle atmosphere (falling cherry blossom petals & rising incense smoke)
+      const isIdle = this.elapsed - this.lastActivityAt > 4.5;
+      if (this.idleMode === 'auto' && isIdle && this.idleEffects.length === 0) {
+        this.addIdleAtmosphereEffect('incense');
+        this.addIdleAtmosphereEffect('sakura');
+      }
+      const targetIntensity =
+        this.idleMode === 'off'
+          ? 0
+          : this.idleMode !== 'auto'
+          ? 1
+          : isIdle
+          ? 1
+          : 0.14;
+      this.idleIntensity = THREE.MathUtils.damp(this.idleIntensity, targetIntensity, 1.1, dt);
+      for (const eff of this.idleEffects) {
+        const activeForMode =
+          this.idleMode === 'auto' ||
+          this.idleMode === 'both' ||
+          this.idleMode === eff.type;
+        eff.update(dt, this.elapsed, activeForMode ? this.idleIntensity : 0);
+      }
+
+      for (const vis of this.pieceVisuals.values()) {
+        if (vis.isAnimating) {
+          if (vis.animDelay > 0) {
+            vis.animDelay = Math.max(0, vis.animDelay - dt);
+            continue;
+          }
+
+          vis.animProgress = Math.min(1, vis.animProgress + dt / vis.animDuration);
+          const t = vis.animProgress;
+
+          // Horizontal glide arrives right before final downward snap (0..88% of duration)
+          const ht = Math.min(1, t / 0.88);
+          const hx = ht * ht * (3 - 2 * ht);
+          _v3.lerpVectors(vis.startPos, vis.targetPos, hx);
+
+          // Realistic lift-and-snap arc: quick clean lift, poised carry, accelerating snap down
+          let peak =
+            vis.locType === 'hand'
+              ? 0.34
+              : THREE.MathUtils.clamp(0.12 + vis.moveDist * 0.045, 0.14, 0.27);
+          if (vis.isPromotionFlip) {
+            peak = Math.max(peak, 0.25);
+          }
+          const liftEnv =
+            t < 0.32
+              ? Math.sin((t / 0.32) * (Math.PI / 2))
+              : 1 - Math.pow((t - 0.32) / 0.68, 1.9);
+          const arcHeight = Math.max(0, liftEnv) * peak;
+          _v3.y += arcHeight;
+
+          vis.group.position.copy(_v3);
+          vis.group.rotation.y = THREE.MathUtils.lerp(vis.startRotY, vis.targetRotY, hx);
+
+          // Mid-air promotion flip centered cleanly while elevated
+          const ft = THREE.MathUtils.clamp((t - 0.2) / 0.56, 0, 1);
+          const fe = ft * ft * (3 - 2 * ft);
+          vis.flipPivot.rotation.z = THREE.MathUtils.lerp(vis.startRotZ, vis.targetRotZ, fe);
+
+          // Subtle natural finger-lift pitch that levels crisp on impact
+          const flightPitch = Math.sin(t * Math.PI) * (vis.locType === 'board' ? -0.14 : 0.1);
+          vis.flipPivot.rotation.x =
+            THREE.MathUtils.lerp(vis.startTiltX, vis.targetTiltX, hx) + flightPitch;
+
+          const shadow = vis.group.getObjectByName('komaShadow') as THREE.Mesh | undefined;
+          if (shadow) {
+            shadow.position.y = Math.max(0.002, 0.002 - arcHeight);
+          }
+
+          if (vis.animProgress >= 1) {
+            vis.isAnimating = false;
+            vis.group.position.copy(vis.targetPos);
+            vis.group.rotation.y = vis.targetRotY;
+            vis.flipPivot.rotation.z = vis.targetRotZ;
+            vis.flipPivot.rotation.x = vis.targetTiltX;
+            if (shadow) shadow.position.y = 0.002;
+            if (vis.snapSoundPending) {
+              vis.snapSoundPending = false;
+              shogiAudio.playKomaSnap(
+                vis.piece.type === 'HI' || vis.piece.type === 'KA' || vis.piece.type === 'OU',
+              );
+            } else if (vis.komadaiSoundPending) {
+              vis.komadaiSoundPending = false;
+              shogiAudio.playKomadaiPlace();
+            }
+          }
+        } else {
+          const liftTarget = vis.isSelected ? vis.targetPos.y + 0.068 : vis.targetPos.y;
+          vis.group.position.y = THREE.MathUtils.damp(
+            vis.group.position.y,
+            liftTarget,
+            18,
+            dt,
+          );
+        }
+      }
+
+      if (this.hoveredSquare && this.currentLegalTargets.length > 0) {
+        const isLegal = this.currentLegalTargets.some(
+          (t) => t.r === this.hoveredSquare!.r && t.c === this.hoveredSquare!.c,
+        );
+        if (isLegal) {
+          const hl = this.squareHighlights[this.hoveredSquare.r][this.hoveredSquare.c];
+          (hl.material as THREE.MeshBasicMaterial).opacity = 0.5;
+        }
+      }
+
+      if (this.composer && !this.isSoftwareGl) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
+
+      if (this.isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        this.frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    if (this.isSoftwareGl) {
+      tick();
+    } else {
+      this.frameId = requestAnimationFrame(tick);
+    }
+  }
+
+  public dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.cleanupListeners();
+    this.controls.dispose();
+    this.composer?.dispose();
+    this.textures.dispose();
+    this.envRenderTarget.dispose();
+    for (const eff of this.idleEffects) {
+      eff.dispose();
+    }
+    this.idleEffects = [];
+    clearKomaCaches();
+
+    this.scene.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh || (obj as THREE.Points).isPoints) {
+        const m = obj as THREE.Mesh;
+        m.geometry?.dispose();
+        if (Array.isArray(m.material)) {
+          m.material.forEach((mat) => mat.dispose());
+        } else {
+          m.material?.dispose();
+        }
+      }
+    });
+
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
