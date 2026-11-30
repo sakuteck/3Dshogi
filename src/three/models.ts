@@ -483,9 +483,8 @@ const komaMatCache = new Map<string, THREE.Material>();
 function getFaceMaterial(
   key: string,
   textures: ShogiTextureBundle,
-  tintHex: number,
 ): THREE.MeshPhysicalMaterial {
-  const cacheKey = `${textures.quality}_${key}_${tintHex.toString(16)}`;
+  const cacheKey = `${textures.quality}_${key}`;
   const existing = komaMatCache.get(cacheKey) as THREE.MeshPhysicalMaterial | undefined;
   if (existing) return existing;
 
@@ -493,17 +492,21 @@ function getFaceMaterial(
   const isUltra = textures.quality === 'ultra';
 
   const mat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(tintHex),
+    color: new THREE.Color(0xffffff),
     map: faceMaps?.albedo || textures.tsugeWoodAlbedo,
     normalMap: isUltra ? faceMaps?.normal || textures.tsugeWoodNormal : null,
-    normalScale: new THREE.Vector2(0.5, 0.5),
+    normalScale: new THREE.Vector2(0.65, 0.65),
     bumpMap: !isUltra ? textures.tsugeWoodNormal : null,
-    bumpScale: 0.002,
+    bumpScale: 0.0024,
     roughnessMap: isUltra ? faceMaps?.roughness || textures.tsugeWoodRoughness : null,
-    roughness: isUltra ? 1.0 : 0.56,
+    roughness: isUltra ? 0.96 : 0.44,
     metalness: 0.0,
-    clearcoat: 0.0,
-    envMapIntensity: 0.48,
+    clearcoat: isUltra ? 0.30 : 0.24,
+    clearcoatRoughness: 0.26,
+    sheen: 0.24,
+    sheenRoughness: 0.44,
+    sheenColor: new THREE.Color('#ffdba6'),
+    envMapIntensity: 0.62,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -512,20 +515,9 @@ function getFaceMaterial(
   return mat;
 }
 
-// Subtle natural Mikurajima Tsuge wood tone variation per piece
-const TSUAGE_TINTS = [0xffffff, 0xfcf6e8, 0xf8eed8, 0xfffaf0, 0xf5e8cd];
-
-function getPieceTint(id: string): number {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash * 31 + id.charCodeAt(i)) | 0;
-  }
-  return TSUAGE_TINTS[Math.abs(hash) % TSUAGE_TINTS.length];
-}
-
 /**
  * Builds a composite 4-part procedural Shogi Koma (駒) Group:
- * 1. Tapered beveled Tsuge wedge body with oiled end-grain bevel contrast
+ * 1. Tapered beveled aged-Tsuge wedge body with uniform heirloom wood finish
  * 2. Front Moriage-koma calligraphy face plate (normal + roughness mapped in Ultra)
  * 3. Reverse promoted shu-iro vermilion calligraphy face plate
  * 4. Grounded soft radial contact shadow
@@ -538,24 +530,27 @@ export function createKomaGroup(
   group.name = `Koma-${piece.id}`;
 
   const geos = getKomaGeometries(piece.type);
-  const tintHex = getPieceTint(piece.id);
   const isUltra = textures.quality === 'ultra';
-  const bodyKey = `__body_${textures.quality}_${tintHex.toString(16)}`;
+  const bodyKey = `__body_${textures.quality}`;
 
   let bodyMat = komaMatCache.get(bodyKey) as THREE.MeshPhysicalMaterial | undefined;
   if (!bodyMat) {
     bodyMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(tintHex),
+      color: new THREE.Color(0xffffff),
       map: textures.tsugeWoodAlbedo,
       normalMap: isUltra ? textures.tsugeWoodNormal : null,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.65, 0.65),
       bumpMap: !isUltra ? textures.tsugeWoodNormal : null,
-      bumpScale: 0.002,
+      bumpScale: 0.0024,
       roughnessMap: isUltra ? textures.tsugeWoodRoughness : null,
-      roughness: isUltra ? 1.0 : 0.56,
+      roughness: isUltra ? 0.96 : 0.44,
       metalness: 0.0,
-      clearcoat: 0.0,
-      envMapIntensity: 0.48,
+      clearcoat: isUltra ? 0.30 : 0.24,
+      clearcoatRoughness: 0.26,
+      sheen: 0.24,
+      sheenRoughness: 0.44,
+      sheenColor: new THREE.Color('#ffdba6'),
+      envMapIntensity: 0.62,
     });
     komaMatCache.set(bodyKey, bodyMat);
   }
@@ -568,7 +563,7 @@ export function createKomaGroup(
     piece.type === 'OU' ? `OU-${piece.side}` : `${piece.type}-normal`;
   const frontPlate = new THREE.Mesh(
     geos.topPlate,
-    getFaceMaterial(frontKey, textures, tintHex),
+    getFaceMaterial(frontKey, textures),
   );
   frontPlate.receiveShadow = true;
 
@@ -576,7 +571,7 @@ export function createKomaGroup(
   const backKey = hasPromo ? `${piece.type}-promoted` : frontKey;
   const backPlate = new THREE.Mesh(
     geos.bottomPlate,
-    getFaceMaterial(backKey, textures, tintHex),
+    getFaceMaterial(backKey, textures),
   );
   backPlate.receiveShadow = true;
 
@@ -680,9 +675,9 @@ export function createWashitsuEnvironment(textures: ShogiTextureBundle): THREE.G
 
   env.add(shojiGroup);
 
-  // Lacquer Koma-bako (駒箱)
+  // Lacquer Koma-bako (駒箱) - outside zabuton footprint
   const boxGroup = new THREE.Group();
-  boxGroup.position.set(-2.55, 0, 1.55);
+  boxGroup.position.set(-3.58, 0, 1.38);
   boxGroup.rotation.y = 0.22;
 
   const lacquerMat = new THREE.MeshPhysicalMaterial({
@@ -726,9 +721,9 @@ export function createWashitsuEnvironment(textures: ShogiTextureBundle): THREE.G
   boxGroup.add(boxShadow);
   env.add(boxGroup);
 
-  // Ceramic Yunomi Teacup & Wooden Saucer
+  // Ceramic Yunomi Teacup & Wooden Saucer - outside zabuton & komadai
   const teaGroup = new THREE.Group();
-  teaGroup.position.set(2.55, 0, -1.65);
+  teaGroup.position.set(3.52, 0, -0.45);
 
   const saucerPts = [
     new THREE.Vector2(0, 0),

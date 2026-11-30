@@ -886,7 +886,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-[#d4af6c]/20 bg-[#16120e]/92 px-2 py-1.5 shadow-lg">
+          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1.5 rounded-xl border border-[#d4af6c]/25 bg-[#14100c]/95 px-2.5 py-1.5 shadow-xl">
             {mode === 'online' && onlineRoom && (
               <button
                 type="button"
@@ -897,23 +897,27 @@ export default function App() {
                     setTimeout(() => setCopiedCode(false), 1600);
                   } catch {}
                 }}
-                className="flex items-center gap-1.5 rounded-md border border-[#d4af6c]/25 bg-[#231b13] px-2.5 py-1.5 text-xs font-medium text-[#f3cb83] hover:bg-[#2f2419] whitespace-nowrap"
+                className="flex items-center gap-1.5 rounded-lg border border-[#d4af6c]/35 bg-[#261d14] px-2.5 py-1.5 text-xs font-semibold text-[#f3cb83] transition-colors hover:bg-[#33271b] whitespace-nowrap"
+                title="対局コードをコピー"
               >
-                {copiedCode ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedCode ? <Check className="h-3.5 w-3.5 text-[#63c792]" /> : <Copy className="h-3.5 w-3.5" />}
                 <span className="font-mono-tabular">{onlineRoom.code}</span>
               </button>
             )}
+
             <button
               type="button"
               onClick={() => {
                 setSetupInitialTab('ai');
                 setSetupModalOpen(true);
               }}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-[#efe5d7] transition-colors hover:bg-[#271f17] whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 rounded-lg border border-[#d4a352]/55 bg-[#2a2015] px-3 py-1.5 text-xs font-semibold text-[#f8ead4] transition-colors hover:border-[#e6b968] hover:bg-[#382b1c] whitespace-nowrap shrink-0"
+              title="AI対局・コード対戦・二人交互対局を切り替え"
             >
-              <Swords className="h-3.5 w-3.5 text-[#d4a352]" />
+              <Swords className="h-3.5 w-3.5 text-[#f0be69]" />
               <span>対局モード</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
@@ -926,25 +930,34 @@ export default function App() {
                   setSetupModalOpen(true);
                 }
               }}
-              className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-[#efe5d7] transition-colors hover:bg-[#271f17] whitespace-nowrap shrink-0"
+              className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                mode === 'review'
+                  ? 'border-[#d4a352] bg-[#c89646] text-[#140f0a]'
+                  : 'border-[#d4af6c]/25 bg-[#211a14] text-[#efe5d7] hover:border-[#d4af6c]/50 hover:bg-[#2d241b]'
+              }`}
+              title="棋譜再生・AI形勢グラフで戦局を振り返る"
             >
-              <History className="h-3.5 w-3.5 text-[#d4a352]" />
+              <History className={`h-3.5 w-3.5 ${mode === 'review' ? 'text-[#140f0a]' : 'text-[#e0b261]'}`} />
               <span>戦局振り返り</span>
             </button>
 
             {/* Quality Segmented Control */}
             <div
-              className="flex items-center rounded-md border border-[#d4af6c]/20 bg-[#100c09] p-0.5"
+              className="flex items-center gap-0.5 rounded-lg border border-[#d4af6c]/25 bg-[#100c09] p-0.5"
               role="group"
               aria-label="画質モード"
+              title="描画画質を切り替え"
             >
+              <span className="hidden lg:inline px-1.5 text-[10px] font-medium text-[#9f9180]">
+                画質
+              </span>
               <button
                 type="button"
                 onClick={() => handleChangeQuality('ultra')}
-                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2.5 py-1 text-[11px] transition-colors whitespace-nowrap ${
                   qualityMode === 'ultra'
-                    ? 'bg-[#c89646] text-[#140f0a] font-semibold'
-                    : 'text-[#a89a88] hover:text-[#f5efe6]'
+                    ? 'bg-[#c89646] text-[#140f0a] font-bold'
+                    : 'text-[#b5a795] hover:text-[#f5efe6]'
                 }`}
               >
                 超高画質
@@ -952,10 +965,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => handleChangeQuality('standard')}
-                className={`rounded px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                className={`rounded-md px-2.5 py-1 text-[11px] transition-colors whitespace-nowrap ${
                   qualityMode === 'standard'
-                    ? 'bg-[#362a1e] text-[#f3cb83] font-semibold'
-                    : 'text-[#a89a88] hover:text-[#f5efe6]'
+                    ? 'bg-[#362a1e] text-[#f3cb83] font-bold'
+                    : 'text-[#b5a795] hover:text-[#f5efe6]'
                 }`}
               >
                 通常
@@ -967,49 +980,62 @@ export default function App() {
               onClick={() => void toggleFullscreen()}
               aria-label={isNativeFullscreen ? '全画面を終了' : '全画面プレイ'}
               title={isNativeFullscreen ? '全画面を終了 (F)' : '全画面プレイ (F)'}
-              className="flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-[#efe5d7] transition-colors hover:bg-[#271f17] whitespace-nowrap shrink-0"
+              className="flex items-center gap-1.5 rounded-lg border border-[#d4af6c]/25 bg-[#211a14] px-2.5 py-1.5 text-xs font-semibold text-[#efe5d7] transition-colors hover:border-[#d4af6c]/50 hover:bg-[#2d241b] whitespace-nowrap shrink-0"
             >
               {isNativeFullscreen ? (
-                <Minimize2 className="h-3.5 w-3.5 text-[#d4a352]" />
+                <Minimize2 className="h-3.5 w-3.5 text-[#e0b261]" />
               ) : (
-                <Maximize2 className="h-3.5 w-3.5 text-[#d4a352]" />
+                <Maximize2 className="h-3.5 w-3.5 text-[#e0b261]" />
               )}
-              <span className="hidden sm:inline">
-                {isNativeFullscreen ? '解除' : '全画面'}
-              </span>
+              <span>{isNativeFullscreen ? '全画面解除' : '全画面'}</span>
             </button>
 
             <button
               type="button"
               onClick={toggleSound}
-              aria-label={soundEnabled ? '音声オフ' : '音声オン'}
-              className="flex h-8 w-8 items-center justify-center rounded-md text-[#cfc2b0] transition-colors hover:bg-[#271f17] hover:text-white shrink-0"
+              aria-label={soundEnabled ? '効果音をオフにする' : '効果音をオンにする'}
+              title={soundEnabled ? '効果音: ON（クリックで消音）' : '効果音: OFF（クリックで有効）'}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                soundEnabled
+                  ? 'border-[#d4af6c]/30 bg-[#231b14] text-[#f3cb83] hover:bg-[#31261c]'
+                  : 'border-[#d4af6c]/15 bg-[#191410] text-[#8f8273] hover:text-[#d6c9b8]'
+              }`}
             >
-              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              {soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5 text-[#e0b261]" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 text-[#8f8273]" />
+              )}
+              <span>{soundEnabled ? '音 ON' : '音 OFF'}</span>
             </button>
           </div>
         </header>
       ) : (
         <div className="pointer-events-none fixed right-4 top-3.5 z-20 flex items-center gap-1.5">
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-[#d4af6c]/25 bg-[#16120e]/90 px-2.5 py-1.5 shadow-lg">
-            <span className="px-1.5 text-xs font-semibold text-[#f3cb83] whitespace-nowrap">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[#d4af6c]/30 bg-[#16120e]/92 px-3 py-1.5 shadow-xl">
+            <span className="px-1 text-xs font-semibold text-[#f3cb83] whitespace-nowrap">
               {turnLabel} · {gameState.ply}手目
             </span>
             <button
               type="button"
               onClick={toggleSound}
-              aria-label={soundEnabled ? '音声オフ' : '音声オン'}
-              className="flex h-7 w-7 items-center justify-center rounded-md text-[#cfc2b0] transition-colors hover:bg-[#271f17] hover:text-white"
+              aria-label={soundEnabled ? '効果音オフ' : '効果音オン'}
+              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
+                soundEnabled
+                  ? 'border-[#d4af6c]/30 bg-[#251d15] text-[#f3cb83]'
+                  : 'border-[#d4af6c]/15 bg-[#18130e] text-[#8f8273]'
+              }`}
             >
               {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              <span>{soundEnabled ? '音 ON' : '音 OFF'}</span>
             </button>
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
-              className="flex items-center gap-1 rounded-md border border-[#d4af6c]/30 bg-[#251d15] px-2.5 py-1 text-xs font-medium text-[#f5ebdc] hover:bg-[#33281d] whitespace-nowrap"
+              className="flex items-center gap-1.5 rounded-md border border-[#d4af6c]/35 bg-[#2a2016] px-2.5 py-1 text-xs font-semibold text-[#f5ebdc] hover:bg-[#372a1d] whitespace-nowrap"
             >
-              <Minimize2 className="h-3.5 w-3.5 text-[#d4a352]" />
-              <span>通常表示へ (F)</span>
+              <Minimize2 className="h-3.5 w-3.5 text-[#e0b261]" />
+              <span>全画面解除 (F)</span>
             </button>
           </div>
         </div>

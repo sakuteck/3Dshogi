@@ -141,7 +141,7 @@ export class ShogiSceneController {
   private idleMode: 'auto' | 'both' | 'sakura' | 'incense' | 'off' = 'auto';
   private lastActivityAt = 0;
   private idleIntensity = 0;
-  private koroOrigin = new THREE.Vector3(2.22, 0.43, -2.35);
+  private koroOrigin = new THREE.Vector3(3.42, 0.43, -2.15);
 
   private squareHitboxes: THREE.Mesh[][] = [];
   private squareHighlights: THREE.Mesh[][] = [];

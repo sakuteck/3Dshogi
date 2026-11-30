@@ -125,8 +125,8 @@ function pieceZobristIndex(p: number): number {
   return p > 0 ? p : 16 + -p;
 }
 
-// Transposition Table (2^18 = 262,144 entries)
-const TT_SIZE = 1 << 18;
+// Transposition Table (2^19 = 524,288 entries)
+const TT_SIZE = 1 << 19;
 const TT_MASK = TT_SIZE - 1;
 const TT_EXACT = 1;
 const TT_LOWER = 2;
@@ -735,6 +735,15 @@ function evaluate(b: FastBoard): number {
   const kgR = b.kingG >= 0 ? (b.kingG / 9) | 0 : 0;
   const kgC = b.kingG >= 0 ? b.kingG % 9 : 4;
 
+  // Track pawn/major presence per file for open-file Rook & central control
+  let filePawnMaskS = 0;
+  let filePawnMaskG = 0;
+  for (let idx = 0; idx < 81; idx++) {
+    const p = sq[idx];
+    if (p === P_FU) filePawnMaskS |= 1 << (idx % 9);
+    else if (p === -P_FU) filePawnMaskG |= 1 << (idx % 9);
+  }
+
   // Material + Positional + King-attack proximity
   for (let idx = 0; idx < 81; idx++) {
     const p = sq[idx];
@@ -752,35 +761,42 @@ function evaluate(b: FastBoard): number {
       if (c >= 2 && c <= 6 && advR >= 3) val += 14;
     } else if (ap === P_GI) {
       val += advR * 7;
-      // Silver close to own king is strong defense; close to enemy king is attack
       const dOwn = Math.abs(r - (isS ? ksR : kgR)) + Math.abs(c - (isS ? ksC : kgC));
       const dOpp = Math.abs(r - (isS ? kgR : ksR)) + Math.abs(c - (isS ? kgC : ksC));
-      if (dOwn <= 2) val += 30;
-      if (dOpp <= 3) val += (4 - dOpp) * 24;
+      if (dOwn <= 2) val += 34;
+      if (dOpp <= 3) val += (4 - dOpp) * 26;
     } else if (ap === P_KI) {
       const dOwn = Math.abs(r - (isS ? ksR : kgR)) + Math.abs(c - (isS ? ksC : kgC));
       const dOpp = Math.abs(r - (isS ? kgR : ksR)) + Math.abs(c - (isS ? kgC : ksC));
-      if (dOwn <= 2) val += 38;
-      if (dOpp <= 3) val += (4 - dOpp) * 26;
+      if (dOwn <= 2) val += 42;
+      if (dOpp <= 3) val += (4 - dOpp) * 28;
     } else if (ap >= P_TO && ap <= P_NG) {
       const dOpp = Math.abs(r - (isS ? kgR : ksR)) + Math.abs(c - (isS ? kgC : ksC));
-      val += Math.max(0, 7 - dOpp) * 22;
+      val += Math.max(0, 7 - dOpp) * 25;
     } else if (ap === P_KE) {
-      if (advR >= 3 && advR <= 5) val += 22;
+      if (advR >= 3 && advR <= 5) val += 24;
+      const dOpp = Math.abs(r - (isS ? kgR : ksR)) + Math.abs(c - (isS ? kgC : ksC));
+      if (dOpp <= 4) val += (5 - dOpp) * 14;
     } else if (ap === P_KA || ap === P_UM) {
-      if (ap === P_UM) val += 40;
+      if (ap === P_UM) val += 52;
+      if (c >= 2 && c <= 6 && r >= 2 && r <= 6) val += 22;
       const dOpp = Math.abs(r - (isS ? kgR : ksR)) + Math.abs(c - (isS ? kgC : ksC));
-      if (dOpp <= 4) val += (5 - dOpp) * 18;
+      if (dOpp <= 4) val += (5 - dOpp) * 22;
     } else if (ap === P_HI || ap === P_RY) {
-      if (advR >= 6) val += 55; // Promoted/invading rook
+      if (advR >= 6) val += 65; // Promoted/invading rook
+      const bit = 1 << c;
+      const ownP = isS ? filePawnMaskS & bit : filePawnMaskG & bit;
+      const oppP = isS ? filePawnMaskG & bit : filePawnMaskS & bit;
+      if (!ownP && !oppP) val += 42; // Open file
+      else if (!ownP) val += 18; // Half-open file
       const dOpp = Math.abs(r - (isS ? kgR : ksR)) + Math.abs(c - (isS ? kgC : ksC));
-      if (dOpp <= 4) val += (5 - dOpp) * 20;
+      if (dOpp <= 4) val += (5 - dOpp) * 24;
     } else if (ap === P_OU) {
-      // King safety: prefer back 2 ranks & flanks (c <= 2 or c >= 6) vs exposed center
-      if (advR <= 1) val += 45;
-      else if (advR >= 3) val -= advR * 25;
-      if (c <= 2 || c >= 6) val += 35;
-      if (c === 4 && advR === 0) val -= 20; // sitting duck on starting square
+      // King safety: prefer back 2 ranks & castled flanks (c <= 2 or c >= 6)
+      if (advR <= 1) val += 52;
+      else if (advR >= 3) val -= advR * 32;
+      if (c <= 2 || c >= 6) val += 42;
+      if (c === 4 && advR === 0) val -= 28;
     }
 
     score += isS ? val : -val;
@@ -792,24 +808,38 @@ function evaluate(b: FastBoard): number {
     if (b.handG[t] > 0) score -= b.handG[t] * HAND_VAL[t];
   }
 
-  // King safety shield (count friendly defenders in 3x3 around each King)
+  // King safety shield & attacker pressure in 3x3 zone around each King
+  let defS = 0;
   if (b.kingS >= 0) {
     let shield = 0;
+    let attackers = 0;
     for (let i = 0; i < 8; i++) {
       const nr = ksR + KING_DR[i];
       const nc = ksC + KING_DC[i];
       if (nr < 0 || nr >= 9 || nc < 0 || nc >= 9) continue;
       const p = sq[nr * 9 + nc];
       if (p > 0) {
-        shield += p === P_KI || p === P_GI ? 28 : 12;
+        if (p === P_KI || p === P_GI) {
+          shield += 32;
+          defS++;
+        } else {
+          shield += 14;
+        }
       } else if (p < 0) {
-        shield -= 35;
+        shield -= 44;
+        attackers++;
       }
     }
+    const gAttackReserve =
+      (b.handG[P_KI] + b.handG[P_GI]) * 18 + (b.handG[P_HI] + b.handG[P_KA]) * 24;
+    if (defS <= 1) shield -= gAttackReserve;
+    else if (attackers > 0) shield -= attackers * 22;
     score += shield;
   }
+  let defG = 0;
   if (b.kingG >= 0) {
     let shield = 0;
+    let attackers = 0;
     for (let i = 0; i < 8; i++) {
       const nr = kgR + KING_DR[i];
       const nc = kgC + KING_DC[i];
@@ -817,11 +847,21 @@ function evaluate(b: FastBoard): number {
       const p = sq[nr * 9 + nc];
       if (p < 0) {
         const ap = -p;
-        shield += ap === P_KI || ap === P_GI ? 28 : 12;
+        if (ap === P_KI || ap === P_GI) {
+          shield += 32;
+          defG++;
+        } else {
+          shield += 14;
+        }
       } else if (p > 0) {
-        shield -= 35;
+        shield -= 44;
+        attackers++;
       }
     }
+    const sAttackReserve =
+      (b.handS[P_KI] + b.handS[P_GI]) * 18 + (b.handS[P_HI] + b.handS[P_KA]) * 24;
+    if (defG <= 1) shield -= sAttackReserve;
+    else if (attackers > 0) shield -= attackers * 22;
     score -= shield;
   }
 
@@ -909,6 +949,9 @@ function pickNextMove(moves: Int32Array, scores: Int32Array, start: number, coun
   return moves[start];
 }
 
+let activeQMaxDepth = 4;
+let activeQChecks = false;
+
 function quiescence(b: FastBoard, alpha: number, beta: number, ply: number, qDepth: number): number {
   if ((searchNodes & 2047) === 0 && performance.now() > searchDeadline) {
     searchStop = true;
@@ -919,18 +962,24 @@ function quiescence(b: FastBoard, alpha: number, beta: number, ply: number, qDep
   const standPat = evaluate(b);
   if (standPat >= beta) return beta;
   if (standPat > alpha) alpha = standPat;
-  if (qDepth >= 4 || ply >= MAX_PLY - 1) return alpha;
+  if (qDepth >= activeQMaxDepth || ply >= MAX_PLY - 1) return alpha;
 
   const moves = moveBuffers[ply];
   const scores = scoreBuffers[ply];
-  const count = generatePseudoMoves(b, moves, true);
+  const includeQuietChecks = activeQChecks && qDepth === 0;
+  const count = generatePseudoMoves(b, moves, !includeQuietChecks);
   scoreMoves(b, moves, scores, count, ply, 0);
 
   const side = b.turn;
   for (let i = 0; i < count; i++) {
     const m = pickNextMove(moves, scores, i, count);
+    const isCapOrPromo = ((m >>> 19) & 0x1f) > 0 || ((m >>> 14) & 1) === 1;
     const undo = makeFastMove(b, m);
     if (inCheckSide(b, side)) {
+      unmakeFastMove(b, undo);
+      continue;
+    }
+    if (includeQuietChecks && !isCapOrPromo && !inCheckSide(b, b.turn)) {
       unmakeFastMove(b, undo);
       continue;
     }
@@ -964,7 +1013,7 @@ function alphaBeta(
   const inCheck = inCheckSide(b, side);
 
   // Check extension
-  if (inCheck && depth < 12) depth += 1;
+  if (inCheck && depth < 14) depth += 1;
 
   if (depth <= 0) {
     return quiescence(b, alpha, beta, ply, 0);
@@ -1159,6 +1208,38 @@ OPENING_BOOK['lnsgkgsnl/1r5b1/p1pppp1pp/6p2/1p5P1/2P6/PP1PPPP1P/1BG4R1/LNS1KGSNL
 OPENING_BOOK['lnsgk1snl/1r4gb1/p1pppp1pp/6p2/1p5P1/2P6/PP1PPPP1P/1BG4R1/LNS1KGSNL b -'] = [
   { from: { r: 4, c: 7 }, to: { r: 3, c: 7 } },
 ];
+// After ▲7六歩 △3四歩 ▲6六歩: △8四歩 or △3二飛 (Sankenbisha / Furibisha)
+OPENING_BOOK['lnsgkgsnl/1r5b1/pppppp1pp/6p2/9/2PP5/PP2PPPPP/1B5R1/LNSGKGSNL w -'] = [
+  { from: { r: 2, c: 1 }, to: { r: 3, c: 1 } },
+  { from: { r: 1, c: 1 }, to: { r: 1, c: 6 } },
+];
+// After ▲7六歩 △3四歩 ▲2六歩 △8八角成 (Bishop Exchange / Kakugawari): ▲同銀 (8,6 -> 7,7)
+OPENING_BOOK['lnsgkgsnl/1r7/pppppp1pp/6p2/9/2P4P1/PP1PPPP1P/1+b5R1/LNSGKGSNL b B'] = [
+  { from: { r: 8, c: 2 }, to: { r: 7, c: 1 } },
+];
+// After ▲2六歩 △8四歩 ▲2五歩: △8五歩 or △3四歩
+OPENING_BOOK['lnsgkgsnl/1r5b1/p1ppppppp/1p7/7P1/9/PPPPPPP1P/1B5R1/LNSGKGSNL w -'] = [
+  { from: { r: 3, c: 1 }, to: { r: 4, c: 1 } },
+  { from: { r: 2, c: 6 }, to: { r: 3, c: 6 } },
+];
+// After ▲2六歩 △8四歩 ▲2五歩 △8五歩: ▲7八金 or ▲7六歩
+OPENING_BOOK['lnsgkgsnl/1r5b1/p1ppppppp/9/1p5P1/9/PPPPPPP1P/1B5R1/LNSGKGSNL b -'] = [
+  { from: { r: 8, c: 3 }, to: { r: 7, c: 2 } },
+  { from: { r: 6, c: 2 }, to: { r: 5, c: 2 } },
+];
+
+function packShogiMove(m: ShogiMove): number {
+  if (m.dropType) {
+    return packDropMove(m.to.r * 9 + m.to.c, TYPE_TO_CODE[m.dropType]);
+  }
+  return packBoardMove(
+    m.from!.r * 9 + m.from!.c,
+    m.to.r * 9 + m.to.c,
+    Boolean(m.promote),
+    0,
+    0,
+  );
+}
 
 export function extractPV(b: FastBoard, maxLen = 5): number[] {
   const pv: number[] = [];
@@ -1246,35 +1327,58 @@ export function searchBestMove(
     }
   }
 
-  const config: Record<AiDifficulty, { maxDepth: number; timeMs: number; noise: number }> = {
-    novice: { maxDepth: 1, timeMs: 150, noise: 180 },
-    intermediate: { maxDepth: 2, timeMs: 350, noise: 35 },
-    advanced: { maxDepth: 4, timeMs: 900, noise: 0 },
-    unbeatable: { maxDepth: 8, timeMs: 2200, noise: 0 },
+  const config: Record<
+    AiDifficulty,
+    { maxDepth: number; timeMs: number; qMaxDepth: number; checkQ: boolean; rootTolerance: number }
+  > = {
+    novice: { maxDepth: 1, timeMs: 120, qMaxDepth: 0, checkQ: false, rootTolerance: 78 },
+    intermediate: { maxDepth: 2, timeMs: 240, qMaxDepth: 1, checkQ: false, rootTolerance: 45 },
+    advanced: { maxDepth: 3, timeMs: 650, qMaxDepth: 2, checkQ: false, rootTolerance: 14 },
+    unbeatable: { maxDepth: 12, timeMs: 3600, qMaxDepth: 6, checkQ: true, rootTolerance: 0 },
   };
 
-  const { maxDepth, timeMs, noise } = config[difficulty];
+  const { maxDepth, timeMs, qMaxDepth, checkQ, rootTolerance } = config[difficulty];
+  activeQMaxDepth = qMaxDepth;
+  activeQChecks = checkQ;
+
   const b = new FastBoard();
   b.loadFromGameState(state);
 
   if (difficulty === 'novice') {
-    // Score each legal move at depth 1 + add human-like noise
+    // Natural beginner behavior: basic opening instincts for first 2 plies,
+    // depth-1 evaluation with guarded king-walks & moderate noise (not robotic, slightly stronger)
     let bestMove = legal[0];
     let bestScore = -Infinity;
+    const isSente = state.turn === 'sente';
+    const kingOriginR = isSente ? 8 : 0;
+    const kingOriginC = 4;
+
     for (const m of legal) {
       const fb = new FastBoard();
       fb.loadFromGameState(state);
-      const packed = m.dropType
-        ? packDropMove(m.to.r * 9 + m.to.c, TYPE_TO_CODE[m.dropType])
-        : packBoardMove(
-            m.from!.r * 9 + m.from!.c,
-            m.to.r * 9 + m.to.c,
-            Boolean(m.promote),
-            0,
-            0,
-          );
+      const packed = packShogiMove(m);
       makeFastMove(fb, packed);
-      const sc = -evaluate(fb) + (Math.random() - 0.5) * noise * 2;
+      let sc = -evaluate(fb);
+
+      // Gentle opening preference so novice opens with standard pawn/bishop/rook files rather than edge pawns
+      if (state.ply <= 2 && !m.dropType && m.from) {
+        const piece = state.board[m.from.r][m.from.c];
+        if (piece?.type === 'FU' && (m.from.c === 2 || m.from.c === 7 || m.from.c === 6 || m.from.c === 1)) {
+          sc += 42;
+        }
+        if (piece?.type === 'FU' && (m.from.c === 0 || m.from.c === 8)) {
+          sc -= 36;
+        }
+        if (piece?.type === 'OU' && m.from.r === kingOriginR && m.from.c === kingOriginC) {
+          sc -= 55;
+        }
+      }
+      // Mild aversion to aimless early king wanders unless in check
+      if (!state.inCheck && m.from && state.board[m.from.r][m.from.c]?.type === 'OU' && state.ply < 16) {
+        sc -= 35;
+      }
+
+      sc += (Math.random() - 0.5) * rootTolerance * 2;
       if (sc > bestScore) {
         bestScore = sc;
         bestMove = m;
@@ -1305,9 +1409,34 @@ export function searchBestMove(
   let bestEval = 0;
   let completedDepth = 0;
 
-  // Iterative deepening
+  // Iterative deepening with Aspiration Windows at depth >= 3
   for (let d = 1; d <= maxDepth; d++) {
-    const sc = alphaBeta(b, d, -MATE_SCORE - 100, MATE_SCORE + 100, 0, false);
+    let sc: number;
+    if (d < 3 || Math.abs(bestEval) > 20000) {
+      sc = alphaBeta(b, d, -MATE_SCORE - 100, MATE_SCORE + 100, 0, false);
+    } else {
+      let win = 55;
+      let a = bestEval - win;
+      let bt = bestEval + win;
+      while (true) {
+        sc = alphaBeta(b, d, a, bt, 0, false);
+        if (searchStop) break;
+        if (sc <= a) {
+          win *= 3;
+          a = Math.max(-MATE_SCORE - 100, sc - win);
+        } else if (sc >= bt) {
+          win *= 3;
+          bt = Math.min(MATE_SCORE + 100, sc + win);
+        } else {
+          break;
+        }
+        if (win > 8000) {
+          sc = alphaBeta(b, d, -MATE_SCORE - 100, MATE_SCORE + 100, 0, false);
+          break;
+        }
+      }
+    }
+
     if (searchStop && d > 1) break;
     const ttIdx = b.h1 & TT_MASK;
     if (ttFlag[ttIdx] !== 0 && ttHash1[ttIdx] === b.h1 && ttHash2[ttIdx] === b.h2 && ttMove[ttIdx] !== 0) {
@@ -1321,6 +1450,36 @@ export function searchBestMove(
   let chosenMove = bestPacked ? unpackMove(bestPacked) : legal[0];
   if (!isMoveLegal(state, chosenMove)) {
     chosenMove = legal[0];
+  }
+
+  // Root tolerance softening for intermediate & advanced (never drops forced mate)
+  if (rootTolerance > 0 && Math.abs(bestEval) < 20000 && legal.length > 1) {
+    const candidates: { move: ShogiMove; sc: number }[] = [];
+    const evalDepth = Math.max(0, (completedDepth || maxDepth) - 1);
+    searchDeadline = Math.max(searchDeadline, performance.now() + 90);
+    searchStop = false;
+    for (const m of legal) {
+      if (performance.now() > searchDeadline) break;
+      const packed = packShogiMove(m);
+      const u = makeFastMove(b, packed);
+      const sc = -alphaBeta(b, evalDepth, -MATE_SCORE - 100, MATE_SCORE + 100, 1, false);
+      unmakeFastMove(b, u);
+      if (!searchStop) {
+        candidates.push({ move: m, sc });
+      }
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, z) => z.sc - a.sc);
+      const topScore = candidates[0].sc;
+      const pool = candidates.filter((c) => c.sc >= topScore - rootTolerance && topScore < 20000);
+      if (pool.length > 1) {
+        // Prefer slightly stronger options within tolerance band
+        const rIdx = Math.floor(Math.pow(Math.random(), 1.35) * Math.min(pool.length, 4));
+        chosenMove = pool[rIdx].move;
+      } else {
+        chosenMove = candidates[0].move;
+      }
+    }
   }
 
   // Extract PV notations
@@ -1385,6 +1544,8 @@ export function analyzePosition(state: GameState, timeMs = 950, maxDepth = 6): A
 
   const b = new FastBoard();
   b.loadFromGameState(state);
+  activeQMaxDepth = 5;
+  activeQChecks = true;
   clearTT();
   killers.fill(0);
   historyTable.fill(0);

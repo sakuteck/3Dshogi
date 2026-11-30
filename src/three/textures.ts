@@ -97,6 +97,8 @@ function drawWoodGrainCanvas(
   verticalStreaks: number,
   poresCount: number,
   seed: number,
+  baseRoughness = 158,
+  waveAmpScale = 1,
 ): { albedo: HTMLCanvasElement; bump: HTMLCanvasElement; roughness: HTMLCanvasElement } {
   const rand = seededNoise(seed);
 
@@ -121,7 +123,7 @@ function drawWoodGrainCanvas(
   ctxB.fillStyle = 'rgb(128, 128, 128)';
   ctxB.fillRect(0, 0, size, size);
 
-  ctxR.fillStyle = 'rgb(158, 158, 158)';
+  ctxR.fillStyle = `rgb(${baseRoughness}, ${baseRoughness}, ${baseRoughness})`;
   ctxR.fillRect(0, 0, size, size);
 
   const scale = size / 1024;
@@ -129,9 +131,9 @@ function drawWoodGrainCanvas(
   // Organic masame & subtle itame rings
   for (let i = 0; i < verticalStreaks; i++) {
     const x = rand() * size;
-    const w = (1 + rand() * 4.5) * scale;
-    const waveAmp = (1.5 + rand() * 5.2) * scale;
-    const waveFreq = (0.0025 + rand() * 0.008) / Math.max(0.5, scale);
+    const w = (1 + rand() * 3.8) * scale;
+    const waveAmp = (1.2 + rand() * 4.4) * scale * waveAmpScale;
+    const waveFreq = (0.0025 + rand() * 0.0075) / Math.max(0.5, scale);
     const phase = rand() * Math.PI * 2;
     const delta = (rand() - 0.5) * grainContrast;
 
@@ -161,8 +163,8 @@ function drawWoodGrainCanvas(
     }
     ctxB.stroke();
 
-    const rVal = Math.max(105, Math.min(225, Math.round(158 - delta * 0.55)));
-    ctxR.strokeStyle = `rgba(${rVal}, ${rVal}, ${rVal}, 0.25)`;
+    const rVal = Math.max(82, Math.min(220, Math.round(baseRoughness - delta * 0.5)));
+    ctxR.strokeStyle = `rgba(${rVal}, ${rVal}, ${rVal}, 0.24)`;
     ctxR.lineWidth = w;
     ctxR.beginPath();
     for (let y = 0; y <= size; y += step) {
@@ -321,21 +323,23 @@ export function createShogiTextureBundle(
   const boardTopBump = register(new THREE.CanvasTexture(topBumpCanvas), false);
   const boardTopRoughness = register(new THREE.CanvasTexture(topRoughCanvas), false);
 
-  // 3. Aged Mikurajima Tsuge (古黄楊・飴色) — slightly richer/darker than the board, bright enough for crisp kanji contrast
+  // 3. Aged Mikurajima Tsuge (古御蔵島黄楊・深飴色柾目) — rich uniform heirloom amber wood
   const tsugeSize = isUltra ? 1024 : 512;
   const tsuge = drawWoodGrainCanvas(
     tsugeSize,
-    178,
-    130,
-    70,
-    22,
-    isUltra ? 320 : 190,
-    isUltra ? 420 : 210,
+    144,
+    96,
+    46,
+    16,
+    isUltra ? 380 : 220,
+    isUltra ? 460 : 240,
     3191,
+    114,
+    0.4,
   );
 
   const tsugeWoodAlbedo = register(new THREE.CanvasTexture(tsuge.albedo), true);
-  const tsugeWoodNormalCanvas = heightCanvasToNormalCanvas(tsuge.bump, isUltra ? 2.6 : 1.7);
+  const tsugeWoodNormalCanvas = heightCanvasToNormalCanvas(tsuge.bump, isUltra ? 2.8 : 1.8);
   const tsugeWoodNormal = register(new THREE.CanvasTexture(tsugeWoodNormalCanvas), false);
   const tsugeWoodRoughness = register(new THREE.CanvasTexture(tsuge.roughness), false);
 
@@ -427,8 +431,8 @@ export function createShogiTextureBundle(
     // Identical Tsuge wood base as the piece body & sides
     fctx.drawImage(tsuge.albedo, 0, 0, fSize, fSize);
 
-    const ink = isPromoted ? '#cf1c10' : '#050302';
-    const inkHighlight = isPromoted ? '#f23624' : '#120d0a';
+    const ink = isPromoted ? '#d61b0e' : '#050302';
+    const inkHighlight = isPromoted ? '#fa3c26' : '#18100a';
 
     fctx.textAlign = 'center';
     fctx.textBaseline = 'middle';
@@ -443,9 +447,9 @@ export function createShogiTextureBundle(
     fctx.lineJoin = 'round';
     fctx.lineCap = 'round';
 
-    // Bright carved edge halo for instant legibility across camera angles
-    fctx.strokeStyle = isPromoted ? 'rgba(255, 234, 198, 0.52)' : 'rgba(255, 236, 194, 0.56)';
-    fctx.lineWidth = 10.5 * fScale;
+    // Subtle warm golden-amber edge highlight around carved calligraphy for clarity & luxury depth
+    fctx.strokeStyle = isPromoted ? 'rgba(248, 206, 146, 0.44)' : 'rgba(236, 188, 118, 0.48)';
+    fctx.lineWidth = 10.0 * fScale;
     fctx.strokeText(c1, fSize * 0.5, y1 + 0.8 * fScale);
     fctx.strokeText(c2, fSize * 0.5, y2 + 0.8 * fScale);
 
@@ -482,19 +486,19 @@ export function createShogiTextureBundle(
     hctx.lineJoin = 'round';
     hctx.lineCap = 'round';
     hctx.filter = `blur(${Math.max(1, Math.round(1.0 * fScale))}px)`;
-    hctx.strokeStyle = 'rgb(238, 238, 238)';
+    hctx.strokeStyle = 'rgb(242, 242, 242)';
     hctx.lineWidth = 4.6 * fScale;
     hctx.strokeText(c1, fSize * 0.5, y1);
     hctx.strokeText(c2, fSize * 0.5, y2);
-    hctx.fillStyle = 'rgb(244, 244, 244)';
+    hctx.fillStyle = 'rgb(248, 248, 248)';
     hctx.fillText(c1, fSize * 0.5, y1);
     hctx.fillText(c2, fSize * 0.5, y2);
     hctx.filter = 'none';
 
-    const normalCanvas = heightCanvasToNormalCanvas(hc, 3.6);
+    const normalCanvas = heightCanvasToNormalCanvas(hc, 4.2);
     const normal = register(new THREE.CanvasTexture(normalCanvas), false);
 
-    // Roughness map: wood satin (~156 = 0.61 roughness), raised urushi ink glossy (~28 = 0.11 roughness)
+    // Roughness map: hand-rubbed Tsuge satin (~114 = 0.45) vs raised glossy urushi lacquer (~22 = 0.086)
     const rc = document.createElement('canvas');
     rc.width = fSize;
     rc.height = fSize;
@@ -505,11 +509,11 @@ export function createShogiTextureBundle(
     rctx.font = fontStr;
     rctx.lineJoin = 'round';
     rctx.lineCap = 'round';
-    rctx.strokeStyle = 'rgb(28, 28, 28)';
+    rctx.strokeStyle = 'rgb(22, 22, 22)';
     rctx.lineWidth = 4.6 * fScale;
     rctx.strokeText(c1, fSize * 0.5, y1);
     rctx.strokeText(c2, fSize * 0.5, y2);
-    rctx.fillStyle = 'rgb(28, 28, 28)';
+    rctx.fillStyle = 'rgb(22, 22, 22)';
     rctx.fillText(c1, fSize * 0.5, y1);
     rctx.fillText(c2, fSize * 0.5, y2);
 
