@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ChevronRight,
   Cpu,
+  Film,
   Play,
   X,
 } from 'lucide-react';
@@ -9,6 +10,7 @@ import { AnalysisResult, KifuEntry } from '../shogi/types';
 
 interface ReviewDrawerProps {
   open: boolean;
+  isMobile?: boolean;
   kifu: KifuEntry[];
   currentPly: number;
   evalSeries: (number | null)[];
@@ -20,6 +22,7 @@ interface ReviewDrawerProps {
   onAnalyzeCurrent: () => void;
   onAnalyzeAll: () => void;
   onBranchFromHere: () => void;
+  onStartHighlight: () => void;
 }
 
 function clampEval(score: number): number {
@@ -28,6 +31,7 @@ function clampEval(score: number): number {
 
 export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   open,
+  isMobile = false,
   kifu,
   currentPly,
   evalSeries,
@@ -39,6 +43,7 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   onAnalyzeCurrent,
   onAnalyzeAll,
   onBranchFromHere,
+  onStartHighlight,
 }) => {
   if (!open) return null;
 
@@ -76,20 +81,38 @@ export const ReviewDrawer: React.FC<ReviewDrawerProps> = ({
   };
 
   return (
-    <div className="fixed right-4 top-16 bottom-28 z-30 flex w-80 max-w-[90vw] flex-col rounded-xl border border-[#d4af6c]/25 bg-[#17130f]/95 text-[#f4ede2] shadow-2xl">
+    <div
+      className={
+        isMobile
+          ? 'fixed inset-x-2 bottom-28 z-30 flex max-h-[48vh] flex-col rounded-xl border border-[#d4af6c]/30 bg-[#17130f]/96 text-[#f4ede2] shadow-2xl'
+          : 'fixed right-4 top-16 bottom-28 z-30 flex w-80 max-w-[90vw] flex-col rounded-xl border border-[#d4af6c]/25 bg-[#17130f]/95 text-[#f4ede2] shadow-2xl'
+      }
+    >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#d4af6c]/15 px-4 py-3">
+      <div className="flex items-center justify-between border-b border-[#d4af6c]/15 px-4 py-2.5">
         <span className="font-display text-sm font-bold tracking-wide text-[#f7efe4]">
           棋譜・戦局解析
         </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="閉じる"
-          className="rounded-md p-1 text-[#b5a795] hover:bg-[#2a2119] hover:text-white"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {kifu.length > 0 && (
+            <button
+              type="button"
+              onClick={onStartHighlight}
+              className="flex items-center gap-1 rounded-md bg-[#c89646] px-2 py-1 text-[11px] font-bold text-[#140f0a] hover:bg-[#d8a756]"
+            >
+              <Film className="h-3 w-3" />
+              <span>1分ハイライト</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="閉じる"
+            className="rounded-md p-1 text-[#b5a795] hover:bg-[#2a2119] hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* Advantage Bar + Graph */}

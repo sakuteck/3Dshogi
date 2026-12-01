@@ -6,6 +6,7 @@ export type QualityMode = 'standard' | 'ultra';
 
 export interface PieceFaceMaps {
   albedo: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
   normal?: THREE.CanvasTexture;
   roughness?: THREE.CanvasTexture;
 }
@@ -19,6 +20,7 @@ export interface ShogiTextureBundle {
   boardTopBump: THREE.CanvasTexture;
   boardTopRoughness: THREE.CanvasTexture;
   tsugeWoodAlbedo: THREE.CanvasTexture;
+  tsugeWoodBump: THREE.CanvasTexture;
   tsugeWoodNormal: THREE.CanvasTexture;
   tsugeWoodRoughness: THREE.CanvasTexture;
   tatamiAlbedo: THREE.CanvasTexture;
@@ -37,7 +39,7 @@ function seededNoise(seed: number) {
   };
 }
 
-/** Converts a grayscale height canvas into a tangent-space RGB normal map canvas */
+/** Converts a grayscale height canvas into a tangent-space RGB normal map canvas (fast flat indexing) */
 function heightCanvasToNormalCanvas(
   heightCanvas: HTMLCanvasElement,
   strength: number,
@@ -53,33 +55,36 @@ function heightCanvasToNormalCanvas(
   const outCtx = outCanvas.getContext('2d')!;
   const outImg = outCtx.createImageData(w, h);
   const dst = outImg.data;
-
-  const sample = (x: number, y: number) => {
-    const cx = Math.max(0, Math.min(w - 1, x));
-    const cy = Math.max(0, Math.min(h - 1, y));
-    return srcData[(cy * w + cx) * 4] / 255;
-  };
+  const inv255 = 1 / 255;
 
   for (let y = 0; y < h; y++) {
+    const ym1 = y > 0 ? y - 1 : 0;
+    const yp1 = y < h - 1 ? y + 1 : h - 1;
+    const rowM1 = ym1 * w;
+    const row0 = y * w;
+    const rowP1 = yp1 * w;
+
     for (let x = 0; x < w; x++) {
-      const tl = sample(x - 1, y - 1);
-      const t = sample(x, y - 1);
-      const tr = sample(x + 1, y - 1);
-      const l = sample(x - 1, y);
-      const r = sample(x + 1, y);
-      const bl = sample(x - 1, y + 1);
-      const b = sample(x, y + 1);
-      const br = sample(x + 1, y + 1);
+      const xm1 = x > 0 ? x - 1 : 0;
+      const xp1 = x < w - 1 ? x + 1 : w - 1;
+
+      const tl = srcData[(rowM1 + xm1) << 2] * inv255;
+      const t = srcData[(rowM1 + x) << 2] * inv255;
+      const tr = srcData[(rowM1 + xp1) << 2] * inv255;
+      const l = srcData[(row0 + xm1) << 2] * inv255;
+      const r = srcData[(row0 + xp1) << 2] * inv255;
+      const bl = srcData[(rowP1 + xm1) << 2] * inv255;
+      const b = srcData[(rowP1 + x) << 2] * inv255;
+      const br = srcData[(rowP1 + xp1) << 2] * inv255;
 
       const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
       const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
-      const dz = 1.0;
-      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + dz * dz);
+      const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1.0);
 
-      const idx = (y * w + x) * 4;
+      const idx = (row0 + x) << 2;
       dst[idx] = Math.round((-dx * invLen * 0.5 + 0.5) * 255);
       dst[idx + 1] = Math.round((dy * invLen * 0.5 + 0.5) * 255);
-      dst[idx + 2] = Math.round((dz * invLen * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
       dst[idx + 3] = 255;
     }
   }
@@ -99,6 +104,7 @@ function drawWoodGrainCanvas(
   seed: number,
   baseRoughness = 158,
   waveAmpScale = 1,
+  silkBands = 0,
 ): { albedo: HTMLCanvasElement; bump: HTMLCanvasElement; roughness: HTMLCanvasElement } {
   const rand = seededNoise(seed);
 
@@ -127,6 +133,27 @@ function drawWoodGrainCanvas(
   ctxR.fillRect(0, 0, size, size);
 
   const scale = size / 1024;
+
+  // Optional subtle horizontal torafu / chatoyant silk ribbons (Mikurajima Tsuge / Kaya figure)
+  if (silkBands > 0) {
+    for (let i = 0; i < silkBands; i++) {
+      const y = rand() * size;
+      const bandH = (10 + rand() * 24) * scale;
+      const grad = ctxA.createLinearGradient(0, y - bandH, 0, y + bandH);
+      grad.addColorStop(0, 'rgba(255, 224, 162, 0)');
+      grad.addColorStop(0.5, 'rgba(255, 214, 138, 0.055)');
+      grad.addColorStop(1, 'rgba(255, 224, 162, 0)');
+      ctxA.fillStyle = grad;
+      ctxA.fillRect(0, y - bandH, size, bandH * 2);
+
+      const rGrad = ctxR.createLinearGradient(0, y - bandH, 0, y + bandH);
+      rGrad.addColorStop(0, 'rgba(92, 92, 92, 0)');
+      rGrad.addColorStop(0.5, 'rgba(84, 84, 84, 0.16)');
+      rGrad.addColorStop(1, 'rgba(92, 92, 92, 0)');
+      ctxR.fillStyle = rGrad;
+      ctxR.fillRect(0, y - bandH, size, bandH * 2);
+    }
+  }
 
   // Organic masame & subtle itame rings
   for (let i = 0; i < verticalStreaks; i++) {
@@ -192,34 +219,17 @@ function drawWoodGrainCanvas(
   return { albedo, bump, roughness: rough };
 }
 
-export function createShogiTextureBundle(
-  maxAnisotropy: number,
-  quality: QualityMode,
-): ShogiTextureBundle {
-  const isUltra = quality === 'ultra';
-  const aniso = isUltra ? maxAnisotropy : Math.min(8, maxAnisotropy);
-  const allTextures: THREE.Texture[] = [];
+function yieldFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  });
+}
 
-  const register = <T extends THREE.Texture>(tex: T, isSrgb: boolean): T => {
-    if (isSrgb) tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = aniso;
-    tex.needsUpdate = true;
-    allTextures.push(tex);
-    return tex;
-  };
-
-  // 1. Hon-Kaya wood grain (classic warm golden Kaya, lighter than the Tsuge pieces)
-  const woodSize = isUltra ? 1024 : 512;
-  const kaya = drawWoodGrainCanvas(woodSize, 212, 176, 118, 38, 460, 780, 7712);
-  const kayaAlbedo = register(new THREE.CanvasTexture(kaya.albedo), true);
-  kayaAlbedo.wrapS = kayaAlbedo.wrapT = THREE.RepeatWrapping;
-  const kayaBump = register(new THREE.CanvasTexture(kaya.bump), false);
-  kayaBump.wrapS = kayaBump.wrapT = THREE.RepeatWrapping;
-  const kayaRoughness = register(new THREE.CanvasTexture(kaya.roughness), false);
-  kayaRoughness.wrapS = kayaRoughness.wrapT = THREE.RepeatWrapping;
-
-  // 2. Shogi-ban top surface with urushi tachimori lacquer lines
-  const topSize = isUltra ? 2048 : 1024;
+function buildBoardTopCanvases(
+  kaya: { albedo: HTMLCanvasElement; bump: HTMLCanvasElement; roughness: HTMLCanvasElement },
+  topSize: number,
+  isUltra: boolean,
+) {
   const topCanvas = document.createElement('canvas');
   topCanvas.width = topSize;
   topCanvas.height = topSize;
@@ -237,8 +247,7 @@ export function createShogiTextureBundle(
   topRoughCanvas.height = topSize;
   const ctxTopRough = topRoughCanvas.getContext('2d')!;
   ctxTopRough.drawImage(kaya.roughness, 0, 0, topSize, topSize);
-  // Subtle matte beeswax polish overlay so board never blows out under overhead light
-  ctxTopRough.fillStyle = 'rgba(182, 182, 182, 0.35)';
+  ctxTopRough.fillStyle = isUltra ? 'rgba(176, 176, 176, 0.34)' : 'rgba(182, 182, 182, 0.35)';
   ctxTopRough.fillRect(0, 0, topSize, topSize);
 
   const vig = ctxTop.createRadialGradient(
@@ -249,8 +258,8 @@ export function createShogiTextureBundle(
     topSize / 2,
     topSize * 0.74,
   );
-  vig.addColorStop(0, 'rgba(180, 130, 62, 0.02)');
-  vig.addColorStop(1, 'rgba(92, 54, 18, 0.08)');
+  vig.addColorStop(0, 'rgba(186, 138, 66, 0.03)');
+  vig.addColorStop(1, 'rgba(84, 48, 14, 0.09)');
   ctxTop.fillStyle = vig;
   ctxTop.fillRect(0, 0, topSize, topSize);
 
@@ -265,12 +274,11 @@ export function createShogiTextureBundle(
   ctxTop.lineWidth = 6.2 * lineScale;
   ctxTop.strokeRect(marginX, marginY, gridW, gridH);
 
-  ctxTopBump.strokeStyle = 'rgb(218, 218, 218)';
+  ctxTopBump.strokeStyle = 'rgb(220, 220, 220)';
   ctxTopBump.lineWidth = 6.5 * lineScale;
   ctxTopBump.strokeRect(marginX, marginY, gridW, gridH);
 
-  // Tachimori lacquer is semi-gloss (darker in roughness map, subtle against matte wood)
-  ctxTopRough.strokeStyle = 'rgb(74, 74, 74)';
+  ctxTopRough.strokeStyle = 'rgb(70, 70, 70)';
   ctxTopRough.lineWidth = 6.8 * lineScale;
   ctxTopRough.strokeRect(marginX, marginY, gridW, gridH);
 
@@ -319,32 +327,10 @@ export function createShogiTextureBundle(
     ctxTop.fillText(danLabels[i], topSize - marginX * 0.5, cy);
   }
 
-  const boardTopAlbedo = register(new THREE.CanvasTexture(topCanvas), true);
-  const boardTopBump = register(new THREE.CanvasTexture(topBumpCanvas), false);
-  const boardTopRoughness = register(new THREE.CanvasTexture(topRoughCanvas), false);
+  return { topCanvas, topBumpCanvas, topRoughCanvas };
+}
 
-  // 3. Aged Mikurajima Tsuge (古御蔵島黄楊・深飴色柾目) — rich uniform heirloom amber wood
-  const tsugeSize = isUltra ? 1024 : 512;
-  const tsuge = drawWoodGrainCanvas(
-    tsugeSize,
-    144,
-    96,
-    46,
-    16,
-    isUltra ? 380 : 220,
-    isUltra ? 460 : 240,
-    3191,
-    114,
-    0.4,
-  );
-
-  const tsugeWoodAlbedo = register(new THREE.CanvasTexture(tsuge.albedo), true);
-  const tsugeWoodNormalCanvas = heightCanvasToNormalCanvas(tsuge.bump, isUltra ? 2.8 : 1.8);
-  const tsugeWoodNormal = register(new THREE.CanvasTexture(tsugeWoodNormalCanvas), false);
-  const tsugeWoodRoughness = register(new THREE.CanvasTexture(tsuge.roughness), false);
-
-  // 4. Tatami mat woven texture
-  const tatamiSize = isUltra ? 1024 : 512;
+function buildTatamiCanvases(tatamiSize: number) {
   const tatamiCanvas = document.createElement('canvas');
   tatamiCanvas.width = tatamiSize;
   tatamiCanvas.height = tatamiSize;
@@ -377,34 +363,47 @@ export function createShogiTextureBundle(
     ctxTatB.fillRect(x, 0, 2, tatamiSize);
   }
 
-  const tatamiAlbedo = register(new THREE.CanvasTexture(tatamiCanvas), true);
-  tatamiAlbedo.wrapS = tatamiAlbedo.wrapT = THREE.RepeatWrapping;
-  tatamiAlbedo.repeat.set(4, 4);
-  const tatamiBump = register(new THREE.CanvasTexture(tatBumpCanvas), false);
-  tatamiBump.wrapS = tatamiBump.wrapT = THREE.RepeatWrapping;
-  tatamiBump.repeat.set(4, 4);
+  return { tatamiCanvas, tatBumpCanvas };
+}
 
-  // 5. Shoji screen washi + cedar kumiko lattice
+function buildShojiCanvas(size = 512) {
   const shojiCanvas = document.createElement('canvas');
-  shojiCanvas.width = 512;
-  shojiCanvas.height = 512;
+  shojiCanvas.width = size;
+  shojiCanvas.height = size;
   const ctxSh = shojiCanvas.getContext('2d')!;
-  const gradSh = ctxSh.createLinearGradient(0, 0, 0, 512);
-  gradSh.addColorStop(0, '#f4e3c1');
-  gradSh.addColorStop(0.55, '#ead1a3');
-  gradSh.addColorStop(1, '#c9a672');
+  const gradSh = ctxSh.createLinearGradient(0, 0, 0, size);
+  gradSh.addColorStop(0, '#f7e6c3');
+  gradSh.addColorStop(0.55, '#ebd1a0');
+  gradSh.addColorStop(1, '#c69e66');
   ctxSh.fillStyle = gradSh;
-  ctxSh.fillRect(0, 0, 512, 512);
+  ctxSh.fillRect(0, 0, size, size);
+
+  // Delicate washi paper fiber texture
+  const sRand = seededNoise(4109);
+  ctxSh.strokeStyle = 'rgba(255, 248, 232, 0.18)';
+  ctxSh.lineWidth = 1;
+  for (let i = 0; i < 120; i++) {
+    const x = sRand() * size;
+    const y = sRand() * size;
+    const ang = sRand() * Math.PI * 2;
+    const len = 8 + sRand() * 18;
+    ctxSh.beginPath();
+    ctxSh.moveTo(x, y);
+    ctxSh.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctxSh.stroke();
+  }
+
   ctxSh.fillStyle = '#3b2616';
   for (let i = 0; i <= 4; i++) {
-    ctxSh.fillRect((i * 512) / 4 - 4, 0, 8, 512);
+    ctxSh.fillRect((i * size) / 4 - 4, 0, 8, size);
   }
   for (let j = 0; j <= 6; j++) {
-    ctxSh.fillRect(0, (j * 512) / 6 - 3, 512, 6);
+    ctxSh.fillRect(0, (j * size) / 6 - 3, size, 6);
   }
-  const shojiAlbedo = register(new THREE.CanvasTexture(shojiCanvas), true);
+  return shojiCanvas;
+}
 
-  // 6. Soft radial contact shadow
+function buildContactShadowCanvas() {
   const shadCanvas = document.createElement('canvas');
   shadCanvas.width = 256;
   shadCanvas.height = 256;
@@ -415,124 +414,411 @@ export function createShogiTextureBundle(
   rad.addColorStop(1, 'rgba(10, 7, 4, 0)');
   ctxS.fillStyle = rad;
   ctxS.fillRect(0, 0, 256, 256);
-  const contactShadow = register(new THREE.CanvasTexture(shadCanvas), false);
+  return shadCanvas;
+}
 
-  // 7. Moriage-koma / Hori-koma Calligraphy Face Maps (Albedo + Normal + Roughness)
-  const pieceFaces = new Map<string, PieceFaceMaps>();
+function buildPieceFaceMaps(
+  chars: string,
+  isPromoted: boolean,
+  tsuge: { albedo: HTMLCanvasElement; bump: HTMLCanvasElement; roughness: HTMLCanvasElement },
+  isUltra: boolean,
+  register: <T extends THREE.Texture>(tex: T, isSrgb: boolean) => T,
+): PieceFaceMaps {
   const fSize = isUltra ? 1024 : 512;
   const fScale = fSize / 512;
 
-  const buildFace = (key: string, chars: string, isPromoted: boolean) => {
-    const fc = document.createElement('canvas');
-    fc.width = fSize;
-    fc.height = fSize;
-    const fctx = fc.getContext('2d')!;
+  const fc = document.createElement('canvas');
+  fc.width = fSize;
+  fc.height = fSize;
+  const fctx = fc.getContext('2d')!;
 
-    // Identical Tsuge wood base as the piece body & sides
-    fctx.drawImage(tsuge.albedo, 0, 0, fSize, fSize);
+  // Identical Tsuge wood base as the piece body & sides
+  fctx.drawImage(tsuge.albedo, 0, 0, fSize, fSize);
 
-    const ink = isPromoted ? '#d61b0e' : '#050302';
-    const inkHighlight = isPromoted ? '#fa3c26' : '#18100a';
+  // Subtle hairline lacquer border on promoted faces for immediate intuitive distinction alongside mirror gloss
+  if (isPromoted) {
+    const m1 = fSize * 0.085;
+    const m2 = fSize * 0.105;
+    fctx.strokeStyle = 'rgba(222, 168, 78, 0.44)';
+    fctx.lineWidth = 2.4 * fScale;
+    fctx.beginPath();
+    fctx.moveTo(fSize * 0.5, m1);
+    fctx.lineTo(fSize - m1 * 1.45, fSize * 0.31);
+    fctx.lineTo(fSize - m1 * 0.72, fSize - m1);
+    fctx.lineTo(m1 * 0.72, fSize - m1);
+    fctx.lineTo(m1 * 1.45, fSize * 0.31);
+    fctx.closePath();
+    fctx.stroke();
 
-    fctx.textAlign = 'center';
-    fctx.textBaseline = 'middle';
-    const fontStr = `900 ${Math.round(172 * fScale)}px "Noto Serif JP", "Shippori Mincho", serif`;
-    fctx.font = fontStr;
+    fctx.strokeStyle = 'rgba(214, 42, 22, 0.24)';
+    fctx.lineWidth = 1.4 * fScale;
+    fctx.beginPath();
+    fctx.moveTo(fSize * 0.5, m2);
+    fctx.lineTo(fSize - m2 * 1.42, fSize * 0.32);
+    fctx.lineTo(fSize - m2 * 0.75, fSize - m2);
+    fctx.lineTo(m2 * 0.75, fSize - m2);
+    fctx.lineTo(m2 * 1.42, fSize * 0.32);
+    fctx.closePath();
+    fctx.stroke();
+  }
 
-    const c1 = chars[0] || '';
-    const c2 = chars[1] || '';
-    const y1 = fSize * 0.34;
-    const y2 = fSize * 0.695;
+  const ink = isPromoted ? '#d61b0e' : '#050302';
+  const inkHighlight = isPromoted ? '#fa3c26' : '#18100a';
 
-    fctx.lineJoin = 'round';
-    fctx.lineCap = 'round';
+  fctx.textAlign = 'center';
+  fctx.textBaseline = 'middle';
+  const fontStr = `900 ${Math.round(172 * fScale)}px "Noto Serif JP", "Shippori Mincho", serif`;
+  fctx.font = fontStr;
 
-    // Subtle warm golden-amber edge highlight around carved calligraphy for clarity & luxury depth
-    fctx.strokeStyle = isPromoted ? 'rgba(248, 206, 146, 0.44)' : 'rgba(236, 188, 118, 0.48)';
-    fctx.lineWidth = 10.0 * fScale;
-    fctx.strokeText(c1, fSize * 0.5, y1 + 0.8 * fScale);
-    fctx.strokeText(c2, fSize * 0.5, y2 + 0.8 * fScale);
+  const c1 = chars[0] || '';
+  const c2 = chars[1] || '';
+  const y1 = fSize * 0.34;
+  const y2 = fSize * 0.695;
 
-    // Bold, clean brush stroke thickening without clogging intricate kanji interiors
-    const inkGrad = fctx.createLinearGradient(0, fSize * 0.16, 0, fSize * 0.86);
-    inkGrad.addColorStop(0, inkHighlight);
-    inkGrad.addColorStop(0.45, ink);
-    inkGrad.addColorStop(1, ink);
-    fctx.strokeStyle = inkGrad;
-    fctx.lineWidth = 4.6 * fScale;
-    fctx.strokeText(c1, fSize * 0.5, y1);
-    fctx.strokeText(c2, fSize * 0.5, y2);
+  fctx.lineJoin = 'round';
+  fctx.lineCap = 'round';
 
-    fctx.fillStyle = inkGrad;
-    fctx.fillText(c1, fSize * 0.5, y1);
-    fctx.fillText(c2, fSize * 0.5, y2);
+  // Subtle warm golden-amber edge highlight around carved calligraphy for clarity & luxury depth
+  fctx.strokeStyle = isPromoted ? 'rgba(248, 206, 146, 0.44)' : 'rgba(236, 188, 118, 0.48)';
+  fctx.lineWidth = 10.0 * fScale;
+  fctx.strokeText(c1, fSize * 0.5, y1 + 0.8 * fScale);
+  fctx.strokeText(c2, fSize * 0.5, y2 + 0.8 * fScale);
 
-    const albedo = register(new THREE.CanvasTexture(fc), true);
+  const inkGrad = fctx.createLinearGradient(0, fSize * 0.16, 0, fSize * 0.86);
+  inkGrad.addColorStop(0, inkHighlight);
+  inkGrad.addColorStop(0.45, ink);
+  inkGrad.addColorStop(1, ink);
+  fctx.strokeStyle = inkGrad;
+  fctx.lineWidth = 4.6 * fScale;
+  fctx.strokeText(c1, fSize * 0.5, y1);
+  fctx.strokeText(c2, fSize * 0.5, y2);
 
-    if (!isUltra) {
-      pieceFaces.set(key, { albedo });
-      return;
-    }
+  fctx.fillStyle = inkGrad;
+  fctx.fillText(c1, fSize * 0.5, y1);
+  fctx.fillText(c2, fSize * 0.5, y2);
 
-    // Ultra Mode: Generate Moriage Raised Lacquer Heightmap -> Tangent-Space Normal Map & Roughness Map!
-    const hc = document.createElement('canvas');
-    hc.width = fSize;
-    hc.height = fSize;
-    const hctx = hc.getContext('2d')!;
-    hctx.drawImage(tsuge.bump, 0, 0, fSize, fSize);
-    hctx.textAlign = 'center';
-    hctx.textBaseline = 'middle';
-    hctx.font = fontStr;
-    hctx.lineJoin = 'round';
-    hctx.lineCap = 'round';
-    hctx.filter = `blur(${Math.max(1, Math.round(1.0 * fScale))}px)`;
-    hctx.strokeStyle = 'rgb(242, 242, 242)';
-    hctx.lineWidth = 4.6 * fScale;
-    hctx.strokeText(c1, fSize * 0.5, y1);
-    hctx.strokeText(c2, fSize * 0.5, y2);
-    hctx.fillStyle = 'rgb(248, 248, 248)';
-    hctx.fillText(c1, fSize * 0.5, y1);
-    hctx.fillText(c2, fSize * 0.5, y2);
-    hctx.filter = 'none';
+  const albedo = register(new THREE.CanvasTexture(fc), true);
 
-    const normalCanvas = heightCanvasToNormalCanvas(hc, 4.2);
-    const normal = register(new THREE.CanvasTexture(normalCanvas), false);
+  // Combined fine wood-grain + raised/carved calligraphy bump heightmap
+  const hc = document.createElement('canvas');
+  hc.width = fSize;
+  hc.height = fSize;
+  const hctx = hc.getContext('2d')!;
+  hctx.drawImage(tsuge.bump, 0, 0, fSize, fSize);
+  hctx.textAlign = 'center';
+  hctx.textBaseline = 'middle';
+  hctx.font = fontStr;
+  hctx.lineJoin = 'round';
+  hctx.lineCap = 'round';
+  hctx.filter = `blur(${Math.max(1, Math.round(1.0 * fScale))}px)`;
+  hctx.strokeStyle = 'rgb(242, 242, 242)';
+  hctx.lineWidth = 4.6 * fScale;
+  hctx.strokeText(c1, fSize * 0.5, y1);
+  hctx.strokeText(c2, fSize * 0.5, y2);
+  hctx.fillStyle = 'rgb(248, 248, 248)';
+  hctx.fillText(c1, fSize * 0.5, y1);
+  hctx.fillText(c2, fSize * 0.5, y2);
+  hctx.filter = 'none';
 
-    // Roughness map: hand-rubbed Tsuge satin (~114 = 0.45) vs raised glossy urushi lacquer (~22 = 0.086)
-    const rc = document.createElement('canvas');
-    rc.width = fSize;
-    rc.height = fSize;
-    const rctx = rc.getContext('2d')!;
-    rctx.drawImage(tsuge.roughness, 0, 0, fSize, fSize);
-    rctx.textAlign = 'center';
-    rctx.textBaseline = 'middle';
-    rctx.font = fontStr;
-    rctx.lineJoin = 'round';
-    rctx.lineCap = 'round';
-    rctx.strokeStyle = 'rgb(22, 22, 22)';
-    rctx.lineWidth = 4.6 * fScale;
-    rctx.strokeText(c1, fSize * 0.5, y1);
-    rctx.strokeText(c2, fSize * 0.5, y2);
-    rctx.fillStyle = 'rgb(22, 22, 22)';
-    rctx.fillText(c1, fSize * 0.5, y1);
-    rctx.fillText(c2, fSize * 0.5, y2);
+  const bump = register(new THREE.CanvasTexture(hc), false);
 
-    const roughness = register(new THREE.CanvasTexture(rc), false);
+  if (!isUltra) {
+    return { albedo, bump };
+  }
 
-    pieceFaces.set(key, { albedo, normal, roughness });
-  };
+  // 768px normal & roughness maps preserve sharp 3D bevel relief while cutting CPU work ~44%
+  const mapSize = 768;
+  const mScale = mapSize / 512;
+  const nhc = document.createElement('canvas');
+  nhc.width = mapSize;
+  nhc.height = mapSize;
+  nhc.getContext('2d')!.drawImage(hc, 0, 0, mapSize, mapSize);
+  const normalCanvas = heightCanvasToNormalCanvas(nhc, 4.4);
+  const normal = register(new THREE.CanvasTexture(normalCanvas), false);
 
+  const rc = document.createElement('canvas');
+  rc.width = mapSize;
+  rc.height = mapSize;
+  const rctx = rc.getContext('2d')!;
+  rctx.drawImage(tsuge.roughness, 0, 0, mapSize, mapSize);
+  if (isPromoted) {
+    rctx.fillStyle = 'rgba(38, 38, 38, 0.52)';
+    rctx.fillRect(0, 0, mapSize, mapSize);
+  }
+  rctx.textAlign = 'center';
+  rctx.textBaseline = 'middle';
+  rctx.font = `900 ${Math.round(172 * mScale)}px "Noto Serif JP", "Shippori Mincho", serif`;
+  rctx.lineJoin = 'round';
+  rctx.lineCap = 'round';
+  rctx.strokeStyle = isPromoted ? 'rgb(14, 14, 14)' : 'rgb(24, 24, 24)';
+  rctx.lineWidth = 4.6 * mScale;
+  rctx.strokeText(c1, mapSize * 0.5, mapSize * 0.34);
+  rctx.strokeText(c2, mapSize * 0.5, mapSize * 0.695);
+  rctx.fillStyle = isPromoted ? 'rgb(14, 14, 14)' : 'rgb(24, 24, 24)';
+  rctx.fillText(c1, mapSize * 0.5, mapSize * 0.34);
+  rctx.fillText(c2, mapSize * 0.5, mapSize * 0.695);
+
+  const roughness = register(new THREE.CanvasTexture(rc), false);
+
+  return { albedo, bump, normal, roughness };
+}
+
+function getPieceFaceJobs(): { key: string; chars: string; isPromoted: boolean }[] {
+  const jobs: { key: string; chars: string; isPromoted: boolean }[] = [];
   const types: PieceType[] = ['FU', 'KY', 'KE', 'GI', 'KI', 'KA', 'HI', 'OU'];
   for (const t of types) {
     if (t === 'OU') {
-      buildFace('OU-sente', '玉将', false);
-      buildFace('OU-gote', '王将', false);
+      jobs.push({ key: 'OU-sente', chars: '玉将', isPromoted: false });
+      jobs.push({ key: 'OU-gote', chars: '王将', isPromoted: false });
     } else {
       const def = PIECE_KANJI[t];
-      buildFace(`${t}-normal`, def.normal, false);
+      jobs.push({ key: `${t}-normal`, chars: def.normal, isPromoted: false });
       if (def.promoted) {
-        buildFace(`${t}-promoted`, def.promoted, true);
+        jobs.push({ key: `${t}-promoted`, chars: def.promoted, isPromoted: true });
       }
+    }
+  }
+  return jobs;
+}
+
+export function createShogiTextureBundle(
+  maxAnisotropy: number,
+  quality: QualityMode,
+): ShogiTextureBundle {
+  const isUltra = quality === 'ultra';
+  const aniso = isUltra ? maxAnisotropy : Math.min(8, maxAnisotropy);
+  const allTextures: THREE.Texture[] = [];
+
+  const register = <T extends THREE.Texture>(tex: T, isSrgb: boolean): T => {
+    if (isSrgb) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = aniso;
+    tex.needsUpdate = true;
+    allTextures.push(tex);
+    return tex;
+  };
+
+  const woodSize = isUltra ? 1024 : 512;
+  const kaya = drawWoodGrainCanvas(
+    woodSize,
+    212,
+    176,
+    118,
+    38,
+    460,
+    780,
+    7712,
+    158,
+    1,
+    isUltra ? 10 : 0,
+  );
+  const kayaAlbedo = register(new THREE.CanvasTexture(kaya.albedo), true);
+  kayaAlbedo.wrapS = kayaAlbedo.wrapT = THREE.RepeatWrapping;
+  const kayaBump = register(new THREE.CanvasTexture(kaya.bump), false);
+  kayaBump.wrapS = kayaBump.wrapT = THREE.RepeatWrapping;
+  const kayaRoughness = register(new THREE.CanvasTexture(kaya.roughness), false);
+  kayaRoughness.wrapS = kayaRoughness.wrapT = THREE.RepeatWrapping;
+
+  const topSize = isUltra ? 2048 : 1024;
+  const { topCanvas, topBumpCanvas, topRoughCanvas } = buildBoardTopCanvases(
+    kaya,
+    topSize,
+    isUltra,
+  );
+  const boardTopAlbedo = register(new THREE.CanvasTexture(topCanvas), true);
+  const boardTopBump = register(new THREE.CanvasTexture(topBumpCanvas), false);
+  const boardTopRoughness = register(new THREE.CanvasTexture(topRoughCanvas), false);
+
+  const tsugeSize = isUltra ? 1024 : 512;
+  const tsuge = drawWoodGrainCanvas(
+    tsugeSize,
+    144,
+    96,
+    46,
+    16,
+    isUltra ? 400 : 220,
+    isUltra ? 480 : 240,
+    3191,
+    114,
+    0.4,
+    isUltra ? 14 : 0,
+  );
+  const tsugeWoodAlbedo = register(new THREE.CanvasTexture(tsuge.albedo), true);
+  const tsugeWoodBump = register(new THREE.CanvasTexture(tsuge.bump), false);
+  const tsugeWoodNormalCanvas = heightCanvasToNormalCanvas(tsuge.bump, isUltra ? 3.0 : 1.8);
+  const tsugeWoodNormal = register(new THREE.CanvasTexture(tsugeWoodNormalCanvas), false);
+  const tsugeWoodRoughness = register(new THREE.CanvasTexture(tsuge.roughness), false);
+
+  const tatamiSize = isUltra ? 1024 : 512;
+  const { tatamiCanvas, tatBumpCanvas } = buildTatamiCanvases(tatamiSize);
+  const tatamiAlbedo = register(new THREE.CanvasTexture(tatamiCanvas), true);
+  tatamiAlbedo.wrapS = tatamiAlbedo.wrapT = THREE.RepeatWrapping;
+  tatamiAlbedo.repeat.set(4, 4);
+  const tatamiBump = register(new THREE.CanvasTexture(tatBumpCanvas), false);
+  tatamiBump.wrapS = tatamiBump.wrapT = THREE.RepeatWrapping;
+  tatamiBump.repeat.set(4, 4);
+
+  const shojiAlbedo = register(new THREE.CanvasTexture(buildShojiCanvas(512)), true);
+  const contactShadow = register(new THREE.CanvasTexture(buildContactShadowCanvas()), false);
+
+  const pieceFaces = new Map<string, PieceFaceMaps>();
+  for (const job of getPieceFaceJobs()) {
+    pieceFaces.set(
+      job.key,
+      buildPieceFaceMaps(job.chars, job.isPromoted, tsuge, isUltra, register),
+    );
+  }
+
+  return {
+    quality,
+    kayaAlbedo,
+    kayaBump,
+    kayaRoughness,
+    boardTopAlbedo,
+    boardTopBump,
+    boardTopRoughness,
+    tsugeWoodAlbedo,
+    tsugeWoodBump,
+    tsugeWoodNormal,
+    tsugeWoodRoughness,
+    tatamiAlbedo,
+    tatamiBump,
+    shojiAlbedo,
+    contactShadow,
+    pieceFaces,
+    dispose: () => {
+      for (const tex of allTextures) tex.dispose();
+    },
+  };
+}
+
+/**
+ * Non-blocking chunked texture generator for smooth UI loading overlays when switching quality.
+ */
+export async function createShogiTextureBundleAsync(
+  maxAnisotropy: number,
+  quality: QualityMode,
+  onProgress?: (pct: number, label: string) => void,
+  isCancelled?: () => boolean,
+): Promise<ShogiTextureBundle | null> {
+  const isUltra = quality === 'ultra';
+  const aniso = isUltra ? maxAnisotropy : Math.min(8, maxAnisotropy);
+  const allTextures: THREE.Texture[] = [];
+
+  const register = <T extends THREE.Texture>(tex: T, isSrgb: boolean): T => {
+    if (isSrgb) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = aniso;
+    tex.needsUpdate = true;
+    allTextures.push(tex);
+    return tex;
+  };
+
+  const abortIfCancelled = () => {
+    if (isCancelled?.()) {
+      for (const tex of allTextures) tex.dispose();
+      return true;
+    }
+    return false;
+  };
+
+  onProgress?.(8, isUltra ? '本榧の柾目木取りを生成中…' : '通常画質テクスチャを準備中…');
+  await yieldFrame();
+  if (abortIfCancelled()) return null;
+
+  const woodSize = isUltra ? 1024 : 512;
+  const kaya = drawWoodGrainCanvas(
+    woodSize,
+    212,
+    176,
+    118,
+    38,
+    460,
+    780,
+    7712,
+    158,
+    1,
+    isUltra ? 10 : 0,
+  );
+  const kayaAlbedo = register(new THREE.CanvasTexture(kaya.albedo), true);
+  kayaAlbedo.wrapS = kayaAlbedo.wrapT = THREE.RepeatWrapping;
+  const kayaBump = register(new THREE.CanvasTexture(kaya.bump), false);
+  kayaBump.wrapS = kayaBump.wrapT = THREE.RepeatWrapping;
+  const kayaRoughness = register(new THREE.CanvasTexture(kaya.roughness), false);
+  kayaRoughness.wrapS = kayaRoughness.wrapT = THREE.RepeatWrapping;
+
+  onProgress?.(18, isUltra ? '本榧盤面の太刀盛り漆線を描画中…' : '盤面を描画中…');
+  await yieldFrame();
+  if (abortIfCancelled()) return null;
+
+  const topSize = isUltra ? 2048 : 1024;
+  const { topCanvas, topBumpCanvas, topRoughCanvas } = buildBoardTopCanvases(
+    kaya,
+    topSize,
+    isUltra,
+  );
+  const boardTopAlbedo = register(new THREE.CanvasTexture(topCanvas), true);
+  const boardTopBump = register(new THREE.CanvasTexture(topBumpCanvas), false);
+  const boardTopRoughness = register(new THREE.CanvasTexture(topRoughCanvas), false);
+
+  onProgress?.(28, isUltra ? '古御蔵島黄楊の虎斑木目を生成中…' : '黄楊木目を生成中…');
+  await yieldFrame();
+  if (abortIfCancelled()) return null;
+
+  const tsugeSize = isUltra ? 1024 : 512;
+  const tsuge = drawWoodGrainCanvas(
+    tsugeSize,
+    144,
+    96,
+    46,
+    16,
+    isUltra ? 400 : 220,
+    isUltra ? 480 : 240,
+    3191,
+    114,
+    0.4,
+    isUltra ? 14 : 0,
+  );
+  const tsugeWoodAlbedo = register(new THREE.CanvasTexture(tsuge.albedo), true);
+  const tsugeWoodBump = register(new THREE.CanvasTexture(tsuge.bump), false);
+  const tsugeWoodNormalCanvas = heightCanvasToNormalCanvas(tsuge.bump, isUltra ? 3.0 : 1.8);
+  const tsugeWoodNormal = register(new THREE.CanvasTexture(tsugeWoodNormalCanvas), false);
+  const tsugeWoodRoughness = register(new THREE.CanvasTexture(tsuge.roughness), false);
+
+  onProgress?.(36, '畳と障子の和室質感を構築中…');
+  await yieldFrame();
+  if (abortIfCancelled()) return null;
+
+  const tatamiSize = isUltra ? 1024 : 512;
+  const { tatamiCanvas, tatBumpCanvas } = buildTatamiCanvases(tatamiSize);
+  const tatamiAlbedo = register(new THREE.CanvasTexture(tatamiCanvas), true);
+  tatamiAlbedo.wrapS = tatamiAlbedo.wrapT = THREE.RepeatWrapping;
+  tatamiAlbedo.repeat.set(4, 4);
+  const tatamiBump = register(new THREE.CanvasTexture(tatBumpCanvas), false);
+  tatamiBump.wrapS = tatamiBump.wrapT = THREE.RepeatWrapping;
+  tatamiBump.repeat.set(4, 4);
+
+  const shojiAlbedo = register(new THREE.CanvasTexture(buildShojiCanvas(512)), true);
+  const contactShadow = register(new THREE.CanvasTexture(buildContactShadowCanvas()), false);
+
+  const pieceFaces = new Map<string, PieceFaceMaps>();
+  const jobs = getPieceFaceJobs();
+  const batchSize = isUltra ? 2 : 5;
+
+  for (let i = 0; i < jobs.length; i++) {
+    const job = jobs[i];
+    pieceFaces.set(
+      job.key,
+      buildPieceFaceMaps(job.chars, job.isPromoted, tsuge, isUltra, register),
+    );
+    if ((i + 1) % batchSize === 0 || i === jobs.length - 1) {
+      const pct = 40 + Math.round(((i + 1) / jobs.length) * 44);
+      onProgress?.(
+        pct,
+        isUltra
+          ? `盛上駒に漆書と立体凹凸を刻印中 (${i + 1}/${jobs.length})…`
+          : `駒文字を生成中 (${i + 1}/${jobs.length})…`,
+      );
+      await yieldFrame();
+      if (abortIfCancelled()) return null;
     }
   }
 
@@ -545,6 +831,7 @@ export function createShogiTextureBundle(
     boardTopBump,
     boardTopRoughness,
     tsugeWoodAlbedo,
+    tsugeWoodBump,
     tsugeWoodNormal,
     tsugeWoodRoughness,
     tatamiAlbedo,

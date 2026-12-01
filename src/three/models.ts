@@ -483,8 +483,9 @@ const komaMatCache = new Map<string, THREE.Material>();
 function getFaceMaterial(
   key: string,
   textures: ShogiTextureBundle,
+  isPromoted = false,
 ): THREE.MeshPhysicalMaterial {
-  const cacheKey = `${textures.quality}_${key}`;
+  const cacheKey = `${textures.quality}_${key}_${isPromoted ? 'pro' : 'nor'}`;
   const existing = komaMatCache.get(cacheKey) as THREE.MeshPhysicalMaterial | undefined;
   if (existing) return existing;
 
@@ -494,19 +495,20 @@ function getFaceMaterial(
   const mat = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color(0xffffff),
     map: faceMaps?.albedo || textures.tsugeWoodAlbedo,
+    bumpMap: faceMaps?.bump || textures.tsugeWoodBump,
+    bumpScale: isPromoted ? 0.014 : 0.011,
     normalMap: isUltra ? faceMaps?.normal || textures.tsugeWoodNormal : null,
-    normalScale: new THREE.Vector2(0.65, 0.65),
-    bumpMap: !isUltra ? textures.tsugeWoodNormal : null,
-    bumpScale: 0.0024,
+    normalScale: new THREE.Vector2(0.68, 0.68),
     roughnessMap: isUltra ? faceMaps?.roughness || textures.tsugeWoodRoughness : null,
-    roughness: isUltra ? 0.96 : 0.44,
+    roughness: isUltra ? (isPromoted ? 0.85 : 0.98) : isPromoted ? 0.22 : 0.48,
     metalness: 0.0,
-    clearcoat: isUltra ? 0.30 : 0.24,
-    clearcoatRoughness: 0.26,
-    sheen: 0.24,
-    sheenRoughness: 0.44,
-    sheenColor: new THREE.Color('#ffdba6'),
-    envMapIntensity: 0.62,
+    clearcoat: isPromoted ? (isUltra ? 0.94 : 0.84) : isUltra ? 0.16 : 0.14,
+    clearcoatRoughness: isPromoted ? 0.07 : 0.36,
+    specularIntensity: isPromoted ? 1.0 : 0.65,
+    sheen: isPromoted ? 0.16 : 0.24,
+    sheenRoughness: isPromoted ? 0.28 : 0.48,
+    sheenColor: new THREE.Color(isPromoted ? '#ffbd82' : '#ffdba6'),
+    envMapIntensity: isPromoted ? 0.96 : 0.48,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -517,9 +519,9 @@ function getFaceMaterial(
 
 /**
  * Builds a composite 4-part procedural Shogi Koma (駒) Group:
- * 1. Tapered beveled aged-Tsuge wedge body with uniform heirloom wood finish
- * 2. Front Moriage-koma calligraphy face plate (normal + roughness mapped in Ultra)
- * 3. Reverse promoted shu-iro vermilion calligraphy face plate
+ * 1. Tapered beveled aged-Tsuge wedge body with micro wood-grain bump relief
+ * 2. Front satin beeswax Tsuge calligraphy face plate (不成)
+ * 3. Reverse mirror-lacquer clearcoated promoted face plate (成駒)
  * 4. Grounded soft radial contact shadow
  */
 export function createKomaGroup(
@@ -538,19 +540,19 @@ export function createKomaGroup(
     bodyMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(0xffffff),
       map: textures.tsugeWoodAlbedo,
+      bumpMap: textures.tsugeWoodBump,
+      bumpScale: 0.012,
       normalMap: isUltra ? textures.tsugeWoodNormal : null,
       normalScale: new THREE.Vector2(0.65, 0.65),
-      bumpMap: !isUltra ? textures.tsugeWoodNormal : null,
-      bumpScale: 0.0024,
       roughnessMap: isUltra ? textures.tsugeWoodRoughness : null,
-      roughness: isUltra ? 0.96 : 0.44,
+      roughness: isUltra ? 0.96 : 0.46,
       metalness: 0.0,
-      clearcoat: isUltra ? 0.30 : 0.24,
-      clearcoatRoughness: 0.26,
-      sheen: 0.24,
-      sheenRoughness: 0.44,
+      clearcoat: isUltra ? 0.20 : 0.16,
+      clearcoatRoughness: 0.32,
+      sheen: 0.22,
+      sheenRoughness: 0.46,
       sheenColor: new THREE.Color('#ffdba6'),
-      envMapIntensity: 0.62,
+      envMapIntensity: 0.56,
     });
     komaMatCache.set(bodyKey, bodyMat);
   }
@@ -563,7 +565,7 @@ export function createKomaGroup(
     piece.type === 'OU' ? `OU-${piece.side}` : `${piece.type}-normal`;
   const frontPlate = new THREE.Mesh(
     geos.topPlate,
-    getFaceMaterial(frontKey, textures),
+    getFaceMaterial(frontKey, textures, false),
   );
   frontPlate.receiveShadow = true;
 
@@ -571,7 +573,7 @@ export function createKomaGroup(
   const backKey = hasPromo ? `${piece.type}-promoted` : frontKey;
   const backPlate = new THREE.Mesh(
     geos.bottomPlate,
-    getFaceMaterial(backKey, textures),
+    getFaceMaterial(backKey, textures, hasPromo),
   );
   backPlate.receiveShadow = true;
 
@@ -650,6 +652,8 @@ export function createWashitsuEnvironment(textures: ShogiTextureBundle): THREE.G
     env.add(h);
   }
 
+  const isUltra = textures.quality === 'ultra';
+
   const shojiGroup = new THREE.Group();
   shojiGroup.position.set(0, 5.6, -11.4);
 
@@ -658,7 +662,7 @@ export function createWashitsuEnvironment(textures: ShogiTextureBundle): THREE.G
     map: textures.shojiAlbedo,
     emissive: new THREE.Color('#c88b42'),
     emissiveMap: textures.shojiAlbedo,
-    emissiveIntensity: 0.22,
+    emissiveIntensity: isUltra ? 0.34 : 0.22,
     roughness: 0.94,
   });
   const shojiPanel = new THREE.Mesh(shojiPanelGeo, shojiMat);
@@ -673,7 +677,101 @@ export function createWashitsuEnvironment(textures: ShogiTextureBundle): THREE.G
   sill.position.set(0, -5.4, 0.1);
   shojiGroup.add(sill);
 
+  // Cedar tokonoma/shoji frame pillars & top lintel (kamoi)
+  const lintel = new THREE.Mesh(new THREE.BoxGeometry(22, 0.38, 0.48), cedarMat);
+  lintel.position.set(0, 5.2, 0.12);
+  shojiGroup.add(lintel);
+
+  for (const px of [-9.6, -3.2, 3.2, 9.6]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 11.2, 0.34), cedarMat);
+    pillar.position.set(px, 0, 0.12);
+    shojiGroup.add(pillar);
+  }
+
   env.add(shojiGroup);
+
+  // Side cedar wall / warm shoji wing (visible during diagonal & highlight camera sweeps)
+  const leftShoji = new THREE.Mesh(new THREE.PlaneGeometry(16, 11.2), shojiMat);
+  leftShoji.position.set(-10.2, 5.6, -3.4);
+  leftShoji.rotation.y = Math.PI / 2;
+  env.add(leftShoji);
+
+  const leftSill = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.45, 17), cedarMat);
+  leftSill.position.set(-10.1, 0.22, -3.4);
+  env.add(leftSill);
+
+  // Traditional Japanese Andon (行灯) floor lantern in the back-left corner
+  const andonGroup = new THREE.Group();
+  andonGroup.name = 'AndonLantern';
+  andonGroup.position.set(-4.6, 0, -4.65);
+
+  const andonBase = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.1, 0.86), cedarMat);
+  andonBase.position.y = 0.05;
+  andonBase.castShadow = true;
+  andonBase.receiveShadow = true;
+  andonGroup.add(andonBase);
+
+  const andonWashiMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color('#fff1d2'),
+    emissive: new THREE.Color('#ff9d3b'),
+    emissiveIntensity: isUltra ? 1.12 : 0.48,
+    roughness: 0.9,
+  });
+  const andonShade = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.28, 1.18, 24, 1, false),
+    andonWashiMat,
+  );
+  andonShade.position.y = 0.72;
+  andonGroup.add(andonShade);
+
+  for (const [cx, cz] of [
+    [-0.36, -0.36],
+    [0.36, -0.36],
+    [-0.36, 0.36],
+    [0.36, 0.36],
+  ] as const) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.065, 1.38, 0.065), cedarMat);
+    post.position.set(cx, 0.74, cz);
+    post.castShadow = true;
+    andonGroup.add(post);
+  }
+  const andonCap = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.075, 0.82), cedarMat);
+  andonCap.position.y = 1.44;
+  andonCap.castShadow = true;
+  andonGroup.add(andonCap);
+
+  const andonShadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.45, 1.45).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      map: textures.contactShadow,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    }),
+  );
+  andonShadow.position.y = 0.003;
+  andonGroup.add(andonShadow);
+  env.add(andonGroup);
+
+  // Soft translucent golden-hour sunbeam shafts through the shoji in Ultra mode
+  if (isUltra) {
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ffdca4'),
+      transparent: true,
+      opacity: 0.042,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    for (const bx of [-2.8, 2.6]) {
+      const beamGeo = new THREE.ConeGeometry(2.6, 12.5, 24, 1, true);
+      const beam = new THREE.Mesh(beamGeo, beamMat);
+      beam.position.set(bx, 4.4, -5.8);
+      beam.rotation.x = 0.82;
+      beam.rotation.z = bx < 0 ? -0.14 : 0.12;
+      env.add(beam);
+    }
+  }
 
   // Lacquer Koma-bako (駒箱) - outside zabuton footprint
   const boxGroup = new THREE.Group();
@@ -688,9 +786,9 @@ export function createWashitsuEnvironment(textures: ShogiTextureBundle): THREE.G
     clearcoatRoughness: 0.1,
   });
   const goldTrimMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#c89c46'),
-    roughness: 0.26,
-    metalness: 0.88,
+    color: new THREE.Color('#d2a248'),
+    roughness: 0.22,
+    metalness: 0.9,
   });
 
   const boxBase = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.42, 0.92), lacquerMat);
@@ -793,21 +891,21 @@ export function createWashitsuEnvironment(textures: ShogiTextureBundle): THREE.G
  * Subtle warm floating dust motes in the shoji sunbeam for Ultra Quality Mode.
  */
 export function createSunbeamDustParticles(): THREE.Points {
-  const count = 90;
+  const count = 130;
   const positions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
-    positions[i * 3] = (Math.random() - 0.5) * 8.5;
-    positions[i * 3 + 1] = 2.65 + Math.random() * 3.8;
-    positions[i * 3 + 2] = (Math.random() - 0.5) * 8.5;
+    positions[i * 3] = (Math.random() - 0.5) * 9.5;
+    positions[i * 3 + 1] = 2.4 + Math.random() * 4.2;
+    positions[i * 3 + 2] = (Math.random() - 0.5) * 9.5;
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
   const mat = new THREE.PointsMaterial({
     color: new THREE.Color('#ffe4b5'),
-    size: 0.026,
+    size: 0.028,
     transparent: true,
-    opacity: 0.32,
+    opacity: 0.36,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });

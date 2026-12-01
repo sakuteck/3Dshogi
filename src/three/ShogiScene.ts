@@ -5,6 +5,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {
   BoardPiece,
@@ -42,7 +43,37 @@ import {
   QualityMode,
   ShogiTextureBundle,
   createShogiTextureBundle,
+  createShogiTextureBundleAsync,
 } from './textures';
+
+const KayaCinematicVignetteShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    vignetteStrength: { value: 0.24 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float vignetteStrength;
+    varying vec2 vUv;
+    void main() {
+      vec4 col = texture2D(tDiffuse, vUv);
+      vec2 d = vUv - vec2(0.5);
+      float dist = dot(d, d);
+      float vig = smoothstep(0.18, 0.72, dist) * vignetteStrength;
+      col.rgb *= (1.0 - vig);
+      // Subtle warm golden-hour richness in midtones
+      col.rgb = pow(max(col.rgb, vec3(0.0)), vec3(0.985, 0.995, 1.015));
+      gl_FragColor = col;
+    }
+  `,
+};
 
 export type CameraPreset = 'standard' | 'gote' | 'overhead' | 'cinematic' | 'side';
 
@@ -127,6 +158,7 @@ export class ShogiSceneController {
 
   private environmentGroup: THREE.Group;
   private keyLight!: THREE.DirectionalLight;
+  private andonLight!: THREE.PointLight;
   private softboxGroup: THREE.Group;
   private dustParticles: THREE.Points | null = null;
   private opponent: OpponentRig | null = null;
@@ -157,6 +189,7 @@ export class ShogiSceneController {
   private raycastTargets: THREE.Object3D[] = [];
 
   private cameraGoalActive = false;
+  private camDampLambda = 5.5;
   private pointerDownPos = { x: 0, y: 0 };
   private hoveredSquare: SquareCoord | null = null;
   private currentLegalTargets: SquareCoord[] = [];
@@ -166,11 +199,12 @@ export class ShogiSceneController {
   private elapsed = 0;
   private frameId = 0;
   private disposed = false;
+  private qualitySwitchSeq = 0;
 
   constructor(
     container: HTMLElement,
     callbacks: SceneCallbacks,
-    initialQuality: QualityMode = 'ultra',
+    initialQuality: QualityMode = 'standard',
   ) {
     this.container = container;
     this.callbacks = callbacks;
@@ -201,7 +235,9 @@ export class ShogiSceneController {
     this.scene.background = new THREE.Color(bgHex);
     this.scene.fog = new THREE.FogExp2(bgHex, 0.032);
 
-    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 70);
+    const aspect = width / Math.max(1, height);
+    const fov = aspect < 1 ? THREE.MathUtils.clamp(44 / Math.max(0.64, aspect * 0.96), 44, 68) : 44;
+    this.camera = new THREE.PerspectiveCamera(fov, aspect, 0.1, 70);
     this.camera.position.set(0, 7.25, 3.1);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -301,6 +337,12 @@ export class ShogiSceneController {
     rim.position.set(-2.5, 5.2, -6.5);
     this.scene.add(rim);
 
+    // Warm Andon lantern glow in the back-left tatami corner (no extra shadow pass)
+    const andonLight = new THREE.PointLight(0xffa248, 0.4, 9.5, 1.8);
+    andonLight.position.set(-4.6, 1.12, -4.65);
+    this.andonLight = andonLight;
+    this.scene.add(andonLight);
+
     if (!this.isSoftwareGl) {
       RectAreaLightUniformsLib.init();
       // Angled warm fill softbox positioned off-axis to sculpt piece chamfers without glaring the board
@@ -309,10 +351,16 @@ export class ShogiSceneController {
       topSoftbox.lookAt(0, BOARD_TOP_Y, 0);
       this.softboxGroup.add(topSoftbox);
 
-      const shojiBounce = new THREE.RectAreaLight(0xffd79e, 0.52, 6.2, 3.2);
+      const shojiBounce = new THREE.RectAreaLight(0xffd79e, 0.56, 6.4, 3.4);
       shojiBounce.position.set(0, 4.2, -5.8);
       shojiBounce.lookAt(0, BOARD_TOP_Y, 0);
       this.softboxGroup.add(shojiBounce);
+
+      // Low grazing warm accent box from the right edge to catch raised piece calligraphy & bevels
+      const grazingAccent = new THREE.RectAreaLight(0xffe4b8, 0.34, 4.2, 2.0);
+      grazingAccent.position.set(4.8, 4.4, 1.8);
+      grazingAccent.lookAt(0, BOARD_TOP_Y, 0);
+      this.softboxGroup.add(grazingAccent);
     }
   }
 
@@ -368,18 +416,19 @@ export class ShogiSceneController {
 
     const bloom = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.055, // ultra-subtle warm bloom only on intense metallic/shoji highlights
-      0.36,
-      1.18,
+      0.085, // gentle dreamy warm bloom on Andon lantern, gold lacquer rim & shoji light
+      0.42,
+      1.04,
     );
     composer.addPass(bloom);
     composer.addPass(new OutputPass());
+    composer.addPass(new ShaderPass(KayaCinematicVignetteShader));
 
     this.composer = composer;
     this.bloomPass = bloom;
   }
 
-  private applyQualitySettings(initial = false) {
+  private applyQualitySettings(initial = false, skipCompile = false) {
     const isUltra = this.quality === 'ultra';
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
@@ -405,8 +454,9 @@ export class ShogiSceneController {
       }
     }
 
-    // 3. Softbox Area Lights
+    // 3. Softbox Area Lights & Andon warm lantern intensity
     this.softboxGroup.visible = isUltra && !this.isSoftwareGl;
+    this.andonLight.intensity = isUltra ? 1.45 : 0.42;
 
     // 4. Sunbeam Dust Particles in Ultra mode
     if (isUltra && !this.dustParticles) {
@@ -422,20 +472,18 @@ export class ShogiSceneController {
     // 5. Post-processing composer
     this.configurePostProcessing(width, height);
 
-    if (!initial && !this.isSoftwareGl) {
+    if (!initial && !skipCompile && !this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
   }
 
-  private rebuildTexturesAndPieces() {
+  private applyBundleAndRebuildScene(nextBundle: ShogiTextureBundle) {
     const prevTextures = this.textures;
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.textures = createShogiTextureBundle(maxAniso, this.quality);
+    this.textures = nextBundle;
 
     clearKomaCaches();
     this.buildStaticStage();
 
-    // Rebuild all piece meshes preserving exact transform state
     for (const vis of this.pieceVisuals.values()) {
       const oldGroup = vis.group;
       const pos = oldGroup.position.clone();
@@ -460,7 +508,63 @@ export class ShogiSceneController {
     prevTextures.dispose();
   }
 
-  /** Live-switches between Standard Mode and Ultra High Quality Mode */
+  private rebuildTexturesAndPieces() {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const bundle = createShogiTextureBundle(maxAniso, this.quality);
+    this.applyBundleAndRebuildScene(bundle);
+  }
+
+  /** Live-switches between Standard and Ultra asynchronously with progress callbacks (zero UI freeze) */
+  public async setQualityModeAsync(
+    nextQuality: QualityMode,
+    onProgress?: (pct: number, label: string) => void,
+  ): Promise<boolean> {
+    if (this.quality === nextQuality) {
+      onProgress?.(100, '完了');
+      return true;
+    }
+    const seq = ++this.qualitySwitchSeq;
+    const isCancelled = () => this.disposed || this.qualitySwitchSeq !== seq;
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    const nextBundle = await createShogiTextureBundleAsync(
+      maxAniso,
+      nextQuality,
+      onProgress,
+      isCancelled,
+    );
+    if (!nextBundle || isCancelled()) {
+      return false;
+    }
+
+    onProgress?.(
+      88,
+      nextQuality === 'ultra' ? '和室舞台と駒を配置中…' : '盤面と駒を更新中…',
+    );
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    if (isCancelled()) {
+      nextBundle.dispose();
+      return false;
+    }
+
+    this.quality = nextQuality;
+    this.applyBundleAndRebuildScene(nextBundle);
+
+    onProgress?.(
+      95,
+      nextQuality === 'ultra'
+        ? '4K影と超高精細シェーダーを調律中…'
+        : '描画パイプラインを更新中…',
+    );
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    if (isCancelled()) return false;
+
+    this.applyQualitySettings(false, false);
+    onProgress?.(100, '準備完了');
+    return true;
+  }
+
+  /** Synchronous fallback if needed */
   public setQualityMode(nextQuality: QualityMode) {
     if (this.quality === nextQuality) return;
     this.quality = nextQuality;
@@ -689,7 +793,10 @@ export class ShogiSceneController {
       if (this.disposed) return;
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
-      this.camera.aspect = w / h;
+      const aspect = w / Math.max(1, h);
+      this.camera.aspect = aspect;
+      this.camera.fov =
+        aspect < 1 ? THREE.MathUtils.clamp(44 / Math.max(0.64, aspect * 0.96), 44, 68) : 44;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
       if (this.quality === 'ultra' && !this.isSoftwareGl) {
@@ -1036,6 +1143,7 @@ export class ShogiSceneController {
 
   public setCameraPreset(preset: CameraPreset) {
     this.markActivity();
+    this.camDampLambda = 5.5;
     switch (preset) {
       case 'standard':
         _targetCamPos.set(0, 7.25, 3.1);
@@ -1058,6 +1166,19 @@ export class ShogiSceneController {
         _targetCamLook.set(0, 3.1, -0.6);
         break;
     }
+    this.cameraGoalActive = true;
+  }
+
+  /** Smoothly glides camera to a custom cinematic angle for Highlight Playback */
+  public setCinematicShot(
+    pos: [number, number, number],
+    lookAt: [number, number, number],
+    dampLambda = 2.4,
+  ) {
+    this.markActivity();
+    this.camDampLambda = dampLambda;
+    _targetCamPos.set(pos[0], pos[1], pos[2]);
+    _targetCamLook.set(lookAt[0], lookAt[1], lookAt[2]);
     this.cameraGoalActive = true;
   }
 
@@ -1090,7 +1211,7 @@ export class ShogiSceneController {
       this.elapsed += dt;
 
       if (this.cameraGoalActive) {
-        const alpha = 1 - Math.exp(-5.5 * dt);
+        const alpha = 1 - Math.exp(-this.camDampLambda * dt);
         this.camera.position.lerp(_targetCamPos, alpha);
         this.controls.target.lerp(_targetCamLook, alpha);
         if (
@@ -1105,10 +1226,14 @@ export class ShogiSceneController {
 
       this.controls.update();
 
-      // Gentle sunbeam dust motes drift in Ultra mode
+      // Gentle sunbeam dust motes & warm Andon lantern candle shimmer in Ultra mode
       if (this.dustParticles) {
         this.dustParticles.rotation.y = this.elapsed * 0.015;
         this.dustParticles.position.y = Math.sin(this.elapsed * 0.45) * 0.08;
+      }
+      if (this.quality === 'ultra' && this.andonLight) {
+        this.andonLight.intensity =
+          1.45 + Math.sin(this.elapsed * 2.3) * 0.05 + Math.sin(this.elapsed * 5.1) * 0.03;
       }
 
       // Lifelike Kimono opponent breathing, contemplative board gaze, & articulated hand-carry IK
