@@ -46,19 +46,19 @@ export function createShogiBanGroup(textures: ShogiTextureBundle): THREE.Group {
     bumpMap: textures.kayaBump,
     bumpScale: 0.008,
     roughnessMap: textures.kayaRoughness,
-    roughness: 0.92,
-    metalness: 0.01,
-    envMapIntensity: 0.36,
+    roughness: 0.95,
+    metalness: 0.0,
+    envMapIntensity: 0.2,
   });
 
   const kayaTopMat = new THREE.MeshStandardMaterial({
     map: textures.boardTopAlbedo,
     bumpMap: textures.boardTopBump,
-    bumpScale: 0.005,
+    bumpScale: 0.0035,
     roughnessMap: textures.boardTopRoughness,
-    roughness: 0.94,
+    roughness: 0.98,
     metalness: 0.0,
-    envMapIntensity: 0.16,
+    envMapIntensity: 0.07,
   });
 
   const legWoodMat = new THREE.MeshPhysicalMaterial({
@@ -188,14 +188,13 @@ export function createKomadaiGroup(
   const topMat = new THREE.MeshPhysicalMaterial({
     map: textures.kayaAlbedo,
     bumpMap: textures.kayaBump,
-    bumpScale: 0.005,
+    bumpScale: 0.004,
     roughnessMap: textures.kayaRoughness,
-    color: new THREE.Color('#b88142'),
-    roughness: 0.92,
-    metalness: 0.01,
-    clearcoat: 0.06,
-    clearcoatRoughness: 0.6,
-    envMapIntensity: 0.32,
+    color: new THREE.Color('#b0793d'),
+    roughness: 0.96,
+    metalness: 0.0,
+    clearcoat: 0.0,
+    envMapIntensity: 0.14,
   });
 
   const pillarMat = new THREE.MeshStandardMaterial({

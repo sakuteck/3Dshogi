@@ -68,8 +68,8 @@ const KayaCinematicVignetteShader = {
       float dist = dot(d, d);
       float vig = smoothstep(0.18, 0.72, dist) * vignetteStrength;
       col.rgb *= (1.0 - vig);
-      // Subtle warm golden-hour richness in midtones
-      col.rgb = pow(max(col.rgb, vec3(0.0)), vec3(0.985, 0.995, 1.015));
+      // Preserve rich, deep wood contrast without lifting board highlights
+      col.rgb = pow(max(col.rgb, vec3(0.0)), vec3(1.01, 1.005, 1.018));
       gl_FragColor = col;
     }
   `,
@@ -345,20 +345,20 @@ export class ShogiSceneController {
 
     if (!this.isSoftwareGl) {
       RectAreaLightUniformsLib.init();
-      // Angled warm fill softbox positioned off-axis to sculpt piece chamfers without glaring the board
-      const topSoftbox = new THREE.RectAreaLight(0xfff1d6, 0.42, 4.6, 4.6);
-      topSoftbox.position.set(-2.4, 7.6, -1.4);
+      // Soft off-axis fill softboxes to sculpt piece chamfers & room warmth without specular board glare
+      const topSoftbox = new THREE.RectAreaLight(0xfff1d6, 0.14, 4.4, 4.4);
+      topSoftbox.position.set(-5.2, 5.8, -1.2);
       topSoftbox.lookAt(0, BOARD_TOP_Y, 0);
       this.softboxGroup.add(topSoftbox);
 
-      const shojiBounce = new THREE.RectAreaLight(0xffd79e, 0.56, 6.4, 3.4);
-      shojiBounce.position.set(0, 4.2, -5.8);
+      const shojiBounce = new THREE.RectAreaLight(0xffd79e, 0.2, 6.4, 3.4);
+      shojiBounce.position.set(0, 5.4, -6.6);
       shojiBounce.lookAt(0, BOARD_TOP_Y, 0);
       this.softboxGroup.add(shojiBounce);
 
       // Low grazing warm accent box from the right edge to catch raised piece calligraphy & bevels
-      const grazingAccent = new THREE.RectAreaLight(0xffe4b8, 0.34, 4.2, 2.0);
-      grazingAccent.position.set(4.8, 4.4, 1.8);
+      const grazingAccent = new THREE.RectAreaLight(0xffe4b8, 0.18, 4.2, 2.0);
+      grazingAccent.position.set(5.4, 3.6, 2.2);
       grazingAccent.lookAt(0, BOARD_TOP_Y, 0);
       this.softboxGroup.add(grazingAccent);
     }
@@ -416,9 +416,9 @@ export class ShogiSceneController {
 
     const bloom = new UnrealBloomPass(
       new THREE.Vector2(width, height),
-      0.085, // gentle dreamy warm bloom on Andon lantern, gold lacquer rim & shoji light
-      0.42,
-      1.04,
+      0.055, // subtle bloom strictly for emissive Andon lantern & gold rim highlights (never the board)
+      0.38,
+      1.28,
     );
     composer.addPass(bloom);
     composer.addPass(new OutputPass());
@@ -454,9 +454,11 @@ export class ShogiSceneController {
       }
     }
 
-    // 3. Softbox Area Lights & Andon warm lantern intensity
+    // 3. Balance key light, exposure, softbox area lights, and Andon intensity for Ultra
+    this.keyLight.intensity = isUltra ? 1.32 : 1.62;
+    this.renderer.toneMappingExposure = isUltra ? 0.88 : 0.94;
     this.softboxGroup.visible = isUltra && !this.isSoftwareGl;
-    this.andonLight.intensity = isUltra ? 1.45 : 0.42;
+    this.andonLight.intensity = isUltra ? 1.25 : 0.42;
 
     // 4. Sunbeam Dust Particles in Ultra mode
     if (isUltra && !this.dustParticles) {
@@ -1233,7 +1235,7 @@ export class ShogiSceneController {
       }
       if (this.quality === 'ultra' && this.andonLight) {
         this.andonLight.intensity =
-          1.45 + Math.sin(this.elapsed * 2.3) * 0.05 + Math.sin(this.elapsed * 5.1) * 0.03;
+          1.25 + Math.sin(this.elapsed * 2.3) * 0.045 + Math.sin(this.elapsed * 5.1) * 0.025;
       }
 
       // Lifelike Kimono opponent breathing, contemplative board gaze, & articulated hand-carry IK

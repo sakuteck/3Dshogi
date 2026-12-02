@@ -247,7 +247,7 @@ function buildBoardTopCanvases(
   topRoughCanvas.height = topSize;
   const ctxTopRough = topRoughCanvas.getContext('2d')!;
   ctxTopRough.drawImage(kaya.roughness, 0, 0, topSize, topSize);
-  ctxTopRough.fillStyle = isUltra ? 'rgba(176, 176, 176, 0.34)' : 'rgba(182, 182, 182, 0.35)';
+  ctxTopRough.fillStyle = isUltra ? 'rgba(226, 226, 226, 0.64)' : 'rgba(214, 214, 214, 0.52)';
   ctxTopRough.fillRect(0, 0, topSize, topSize);
 
   const vig = ctxTop.createRadialGradient(
@@ -600,16 +600,16 @@ export function createShogiTextureBundle(
   const woodSize = isUltra ? 1024 : 512;
   const kaya = drawWoodGrainCanvas(
     woodSize,
-    212,
-    176,
-    118,
+    198,
+    162,
+    104,
     38,
     460,
     780,
     7712,
-    158,
+    182,
     1,
-    isUltra ? 10 : 0,
+    0,
   );
   const kayaAlbedo = register(new THREE.CanvasTexture(kaya.albedo), true);
   kayaAlbedo.wrapS = kayaAlbedo.wrapT = THREE.RepeatWrapping;
@@ -727,16 +727,16 @@ export async function createShogiTextureBundleAsync(
   const woodSize = isUltra ? 1024 : 512;
   const kaya = drawWoodGrainCanvas(
     woodSize,
-    212,
-    176,
-    118,
+    198,
+    162,
+    104,
     38,
     460,
     780,
     7712,
-    158,
+    182,
     1,
-    isUltra ? 10 : 0,
+    0,
   );
   const kayaAlbedo = register(new THREE.CanvasTexture(kaya.albedo), true);
   kayaAlbedo.wrapS = kayaAlbedo.wrapT = THREE.RepeatWrapping;

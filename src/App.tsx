@@ -114,6 +114,8 @@ export default function App() {
   const [qualityStatusLabel, setQualityStatusLabel] = useState('');
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [zenFullscreen, setZenFullscreen] = useState(false);
+  const [fullscreenHintVisible, setFullscreenHintVisible] = useState(false);
+  const fullscreenHintTimerRef = useRef<number | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('standard');
   const [setupModalOpen, setSetupModalOpen] = useState(false);
@@ -444,28 +446,50 @@ export default function App() {
     [],
   );
 
-  const toggleFullscreen = useCallback(async () => {
+  const isFullscreen = isNativeFullscreen || zenFullscreen;
+
+  const showFullscreenHint = useCallback(() => {
+    if (fullscreenHintTimerRef.current !== null) {
+      clearTimeout(fullscreenHintTimerRef.current);
+    }
+    setFullscreenHintVisible(true);
+    fullscreenHintTimerRef.current = window.setTimeout(() => {
+      setFullscreenHintVisible(false);
+      fullscreenHintTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const exitAllFullscreen = useCallback(async () => {
+    if (fullscreenHintTimerRef.current !== null) {
+      clearTimeout(fullscreenHintTimerRef.current);
+      fullscreenHintTimerRef.current = null;
+    }
+    setFullscreenHintVisible(false);
     if (document.fullscreenElement) {
       try {
         await document.exitFullscreen();
       } catch {}
-      setZenFullscreen(false);
+    }
+    setIsNativeFullscreen(false);
+    setZenFullscreen(false);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (document.fullscreenElement || zenFullscreen) {
+      await exitAllFullscreen();
       return;
     }
-    if (zenFullscreen) {
-      setZenFullscreen(false);
-      setDockCollapsed(false);
-      return;
-    }
+    setDockCollapsed(false);
     try {
       await document.documentElement.requestFullscreen();
       setIsNativeFullscreen(true);
+      showFullscreenHint();
     } catch {
-      // Sandboxed iframe fallback: clean full-viewport unobstructed mode
+      // Sandboxed iframe fallback: full-viewport zero-HUD immersion mode
       setZenFullscreen(true);
-      setDockCollapsed(true);
+      showFullscreenHint();
     }
-  }, [zenFullscreen]);
+  }, [zenFullscreen, exitAllFullscreen, showFullscreenHint]);
 
   // Track browser fullscreen state
   useEffect(() => {
@@ -474,10 +498,16 @@ export default function App() {
       setIsNativeFullscreen(active);
       if (!active) {
         setZenFullscreen(false);
+        setFullscreenHintVisible(false);
       }
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (fullscreenHintTimerRef.current !== null) {
+        clearTimeout(fullscreenHintTimerRef.current);
+      }
+    };
   }, []);
 
   // Keyboard shortcuts: 'H' toggles control dock, 'F' toggles fullscreen, 'Escape' exits zen fullscreen
@@ -490,17 +520,16 @@ export default function App() {
         return;
       }
       if (e.key === 'h' || e.key === 'H') {
-        setDockCollapsed((v) => !v);
+        if (!isFullscreen) setDockCollapsed((v) => !v);
       } else if (e.key === 'f' || e.key === 'F') {
         void toggleFullscreen();
       } else if (e.key === 'Escape' && zenFullscreen && !document.fullscreenElement) {
-        setZenFullscreen(false);
-        setDockCollapsed(false);
+        void exitAllFullscreen();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [toggleFullscreen, zenFullscreen]);
+  }, [toggleFullscreen, exitAllFullscreen, zenFullscreen, isFullscreen]);
 
   // Trigger Local AI Move when it's AI's turn
   useEffect(() => {
@@ -1324,7 +1353,14 @@ export default function App() {
       : null;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#15100c] text-[#f5efe6] select-none">
+    <div
+      className="relative h-screen w-screen overflow-hidden bg-[#15100c] text-[#f5efe6] select-none"
+      onDoubleClick={(e) => {
+        if (isFullscreen && e.clientY <= 84) {
+          void exitAllFullscreen();
+        }
+      }}
+    >
       {/* Isolated Full-Bleed WebGL Canvas Mount */}
       <div ref={canvasMountRef} className="shogi-scene fixed inset-0 z-0" />
 
@@ -1378,8 +1414,17 @@ export default function App() {
         </div>
       )}
 
-      {/* Minimal Top Bar (hidden in Zen Fullscreen fallback) */}
-      {!zenFullscreen ? (
+      {/* Brief auto-fading hint only at the moment fullscreen starts */}
+      {isFullscreen && fullscreenHintVisible && (
+        <div className="pointer-events-none fixed inset-x-0 top-4 z-30 flex justify-center px-4">
+          <div className="rounded-lg border border-[#d4af6c]/30 bg-[#14100c]/90 px-4 py-2 text-xs text-[#e7dac7] shadow-xl">
+            全画面集中モード · Esc / F キー（または画面上端ダブルクリック）で解除
+          </div>
+        </div>
+      )}
+
+      {/* Minimal Top Bar (completely hidden in Fullscreen mode) */}
+      {!isFullscreen && (
         <header
           className={`pointer-events-none fixed inset-x-0 top-0 z-20 flex flex-wrap items-center justify-between gap-2 ${
             isMobileUi ? 'px-2.5 py-2' : 'px-4 py-3.5 sm:px-5'
@@ -1565,18 +1610,14 @@ export default function App() {
             <button
               type="button"
               onClick={() => void toggleFullscreen()}
-              aria-label={isNativeFullscreen ? '全画面を終了' : '全画面プレイ'}
-              title={isNativeFullscreen ? '全画面を終了 (F)' : '全画面プレイ (F)'}
+              aria-label="全画面プレイ"
+              title="全画面プレイ (F)"
               className={`flex items-center gap-1 rounded-lg border border-[#d4af6c]/25 bg-[#211a14] font-semibold text-[#efe5d7] transition-colors hover:border-[#d4af6c]/50 hover:bg-[#2d241b] whitespace-nowrap shrink-0 ${
                 isMobileUi ? 'min-h-[34px] px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
               }`}
             >
-              {isNativeFullscreen ? (
-                <Minimize2 className="h-3.5 w-3.5 text-[#e0b261]" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5 text-[#e0b261]" />
-              )}
-              {!isMobileUi && <span>{isNativeFullscreen ? '全画面解除' : '全画面'}</span>}
+              <Maximize2 className="h-3.5 w-3.5 text-[#e0b261]" />
+              {!isMobileUi && <span>全画面</span>}
             </button>
 
             <button
@@ -1601,35 +1642,6 @@ export default function App() {
             </button>
           </div>
         </header>
-      ) : (
-        <div className="pointer-events-none fixed right-4 top-3.5 z-20 flex items-center gap-1.5">
-          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-[#d4af6c]/30 bg-[#16120e]/92 px-3 py-1.5 shadow-xl">
-            <span className="px-1 text-xs font-semibold text-[#f3cb83] whitespace-nowrap">
-              {turnLabel} · {gameState.ply}手目
-            </span>
-            <button
-              type="button"
-              onClick={toggleSound}
-              aria-label={soundEnabled ? '効果音オフ' : '効果音オン'}
-              className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
-                soundEnabled
-                  ? 'border-[#d4af6c]/30 bg-[#251d15] text-[#f3cb83]'
-                  : 'border-[#d4af6c]/15 bg-[#18130e] text-[#8f8273]'
-              }`}
-            >
-              {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-              <span>{soundEnabled ? '音 ON' : '音 OFF'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              className="flex items-center gap-1.5 rounded-md border border-[#d4af6c]/35 bg-[#2a2016] px-2.5 py-1 text-xs font-semibold text-[#f5ebdc] hover:bg-[#372a1d] whitespace-nowrap"
-            >
-              <Minimize2 className="h-3.5 w-3.5 text-[#e0b261]" />
-              <span>全画面解除 (F)</span>
-            </button>
-          </div>
-        </div>
       )}
 
       {/* Promotion Choice Prompt (成 / 不成) */}
@@ -1698,7 +1710,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Game Over Floating Banner (Checkmate / Resignation / Repetition) */}
+      {/* Game Over Floating Banner (also lets fullscreen players rematch or exit after match ends) */}
       {mode !== 'review' && gameState.status !== 'playing' && (
         <div className="pointer-events-none fixed inset-x-0 top-20 z-20 flex justify-center px-4">
           <div className="pointer-events-auto flex flex-wrap items-center gap-4 rounded-xl border border-[#d4af6c]/35 bg-[#19140f]/95 px-6 py-3.5 shadow-2xl">
@@ -1723,9 +1735,10 @@ export default function App() {
                 <>
                   <button
                     type="button"
-                    onClick={() =>
-                      startHighlightPlayback(gameState.kifu, '終局後の1分ハイライト')
-                    }
+                    onClick={() => {
+                      if (isFullscreen) void exitAllFullscreen();
+                      startHighlightPlayback(gameState.kifu, '終局後の1分ハイライト');
+                    }}
                     className="flex items-center gap-1.5 rounded-lg bg-[#c89646] px-3.5 py-2 text-xs font-bold text-[#140f0a] hover:bg-[#d8a756]"
                   >
                     <Film className="h-3.5 w-3.5" />
@@ -1733,7 +1746,10 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => enterReviewWithKifu(gameState.kifu, '終局後の戦局振り返り', true)}
+                    onClick={() => {
+                      if (isFullscreen) void exitAllFullscreen();
+                      enterReviewWithKifu(gameState.kifu, '終局後の戦局振り返り', true);
+                    }}
                     className="rounded-lg border border-[#d4a352]/45 bg-[#2a2015] px-3.5 py-2 text-xs font-semibold text-[#f3cb83] hover:bg-[#382b1c]"
                   >
                     棋譜を振り返る
@@ -1768,13 +1784,22 @@ export default function App() {
                   もう一局
                 </button>
               )}
+              {isFullscreen && (
+                <button
+                  type="button"
+                  onClick={() => void exitAllFullscreen()}
+                  className="rounded-lg border border-[#d4af6c]/30 bg-[#1a140f] px-3.5 py-2 text-xs font-medium text-[#cfc2b0] hover:text-white"
+                >
+                  全画面解除
+                </button>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Highlight Cinema Top Caption Banner */}
-      {mode === 'review' && highlightReel && currentHighlightScene && currentHighlightStep && (
+      {/* Highlight Cinema Top Caption Banner (hidden in Fullscreen mode) */}
+      {!isFullscreen && mode === 'review' && highlightReel && currentHighlightScene && currentHighlightStep && (
         <div className="pointer-events-none fixed inset-x-0 top-16 z-20 flex justify-center px-3 sm:top-20">
           <div className="pointer-events-auto w-full max-w-xl rounded-xl border border-[#d4a352]/40 bg-[#15110c]/95 px-4 py-3 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
@@ -1804,9 +1829,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Review Mode Side Drawer / Mobile Bottom Sheet */}
+      {/* Review Mode Side Drawer / Mobile Bottom Sheet (hidden in Fullscreen mode) */}
       <ReviewDrawer
-        open={mode === 'review' && reviewDrawerOpen && !highlightReel}
+        open={!isFullscreen && mode === 'review' && reviewDrawerOpen && !highlightReel}
         isMobile={isMobileUi}
         kifu={reviewKifu}
         currentPly={reviewPly}
@@ -1824,12 +1849,13 @@ export default function App() {
         }
       />
 
-      {/* Unified Collapsible Bottom Control Dock */}
-      <div
-        className={`fixed bottom-4 left-1/2 z-20 w-[min(920px,95vw)] -translate-x-1/2 transition-transform duration-300 ${
-          dockCollapsed ? 'translate-y-[calc(100%-26px)]' : 'translate-y-0'
-        }`}
-      >
+      {/* Unified Collapsible Bottom Control Dock (completely hidden in Fullscreen mode) */}
+      {!isFullscreen && (
+        <div
+          className={`fixed bottom-4 left-1/2 z-20 w-[min(920px,95vw)] -translate-x-1/2 transition-transform duration-300 ${
+            dockCollapsed ? 'translate-y-[calc(100%-26px)]' : 'translate-y-0'
+          }`}
+        >
         {/* Collapse Toggle Handle */}
         <div className="flex justify-center">
           <button
@@ -2166,7 +2192,8 @@ export default function App() {
             </div>
           )}
         </div>
-      </div>
+        </div>
+      )}
 
       {/* Home Screen PC / Smartphone Chooser */}
       <HomeWelcomeModal
